@@ -480,6 +480,14 @@ function simRecomputeStatus(pos) {
 }
 
 // 回放：基于当前光标重算所有 open 持仓的止损/强平。每次从 (openTs,cursorTs] 重算，可逆。
+// §53：二分取 (openTs, cursorTs] 区间的 bar —— 替代每帧全量 data.filter（25 万根 → O(log n)）
+function simBarsBetween(data, openTs, cursorTs) {
+  if (!data || !data.length) return [];
+  const loB = btcMiniLowerBound(data, openTs + 1);     // 第一个 ts > openTs
+  const hiB = btcMiniLowerBound(data, cursorTs + 1);   // 第一个 ts > cursorTs
+  if (hiB <= loB) return [];
+  return data.slice(loB, hiB);
+}
 function simReplay(sym, period, cursorTs) {
   const k = simKey(sym, period);
   const st = simStore[k];
@@ -493,7 +501,7 @@ function simReplay(sym, period, cursorTs) {
     simRecomputeStatus(pos);
     if (pos.status !== 'open') continue;        // 已被用户全平 → 不再回放
     if (cursorTs < pos.openTs) continue;        // 未来/未触发 → 不显示
-    const bars = data.filter(b => b[0] > pos.openTs && b[0] <= cursorTs);
+    const bars = simBarsBetween(data, pos.openTs, cursorTs);
     simEvaluatePosition(pos, bars);
     if (!pos.exits.some(e => e.auto)) simRecomputeStatus(pos); // 未触发仍 open
   }
@@ -655,7 +663,12 @@ function renderSim() {
   const body = document.getElementById('simBody');
   if (!body) return;
   const marks = simMarks(curSym, cur, simCursorTs());
-  if (!marks.length) { panel.style.display = 'none'; body.innerHTML = ''; return; }
+  if (!marks.length) {
+    // §53：无持仓也无变化 → 跳过（避免每帧 display/innerHTML 写入引发重排）
+    if (_simPanelSig === 'hidden') return;
+    _simPanelSig = 'hidden';
+    panel.style.display = 'none'; body.innerHTML = ''; return;
+  }
   panel.style.display = 'block';
   let html = '';
   for (const m of marks) {
@@ -681,6 +694,10 @@ function renderSim() {
     }
     html += '</div>';
   }
+  // §53：内容签名未变则跳过 innerHTML 重建（draw 每帧调用，避免布局抖动）
+  const sig = curSym + '|' + cur + '|' + html;
+  if (sig === _simPanelSig) return;
+  _simPanelSig = sig;
   body.innerHTML = html;
 }
 
@@ -1360,7 +1377,14 @@ function syncPeriodButtons() {
      APP_INSTANCE === 'eth' ? (curSym === 'BTC' ? '（大盘对照）' : '（ETH 复盘）') : '（复盘）');
 }
 
-function setLoading(msg) { document.getElementById('loading').textContent = msg || ''; }
+// §53：加载提示内容未变则不写 DOM（draw 每帧调用，避免无谓重排）
+let _loadingMsg = null;
+function setLoading(msg) {
+  const s = msg || '';
+  if (s === _loadingMsg) return;
+  _loadingMsg = s;
+  document.getElementById('loading').textContent = s;
+}
 
 function resize() {
   const r = canvas.getBoundingClientRect();
@@ -2131,9 +2155,17 @@ function drawRRDraft() {
   ctx.fillStyle = '#a8b4c4';
   ctx.fillText(hint, plotL + rw / 2, Math.min(ye, yt ?? ye, ys ?? ye) - 8);
 }
+// §53：DOM 写入去重签名 —— draw 每帧调用，但内容没变时不碰 DOM，避免布局抖动
+let _tradePanelSig = null, _simPanelSig = null;
 function updateTradePanel() {
-  const p = document.getElementById('tradePanel');
   const plan = getTradePlan();
+  // §53：先算内容签名（纯计算，不碰 DOM）；无计划时统一标记 hidden
+  const ab0 = plan ? getBar(plan.idx) : null;
+  const sig = plan ? JSON.stringify([plan.entry, plan.tp, plan.sl, plan.dir, plan.idx, ab0 ? ab0[0] : null])
+                   : 'hidden';
+  if (sig === _tradePanelSig) return;      // 内容未变 → 跳过全部 DOM 读写
+  _tradePanelSig = sig;
+  const p = document.getElementById('tradePanel');
   if (!plan) { p.classList.remove('show'); return; }
   p.classList.add('show');
   const { entry, tp, sl, dir } = plan;

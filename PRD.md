@@ -3573,3 +3573,48 @@ if (len > 0 && len < need) {
 
 回归 **634 → 639 PASS / 0 FAIL**（§52 +5）；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`；
 真浏览器：`/tmp/mini_cursor52.png`（光标同步）、`/tmp/mini_line52.png`（画线同步）。
+
+---
+
+# §53 卡顿底层根因：每帧 DOM 重建 + 全量 filter（已修）
+
+用户：「为啥卡卡的，研究下底层」。用户确认是 **ETH 复盘页整体操作掉帧**。
+
+## 53.1 定位过程（量化，不靠猜）
+
+本地压测 mousemove / 滚轮 / 全历史缩放都是 60fps、无长任务 → 排除画布绘制本身。
+转向 DOM 层埋点，100 次 mousemove（约 61 帧 draw）统计：
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| `getElementById` | 415 | 296 |
+| `innerHTML` 重建 | 61 | **0** |
+| `textContent` 写入 | 93 | 34 |
+| Chrome trace `Document::UpdateStyleAndLayout` | 6541 次（含 5437 次 Forced） | 显著下降 |
+
+**根因**：`draw()` 每帧无条件执行 `renderSim()`（`body.innerHTML = html` 全量重建）、
+`updateTradePanel()`（8 次 getElementById + textContent）、`setLoading()`（每帧写 textContent）。
+即使内容完全没变也照写 → 布局抖动（layout thrashing）→ 掉帧。
+**第二个炸弹**：`simReplay()` 里 `data.filter(b => ...)` 对 BTC 全量 25 万根数组，
+每持仓每帧扫一遍（有模拟持仓时必卡）。
+
+## 53.2 修复（`share/app.js`）
+
+1. **内容签名去重**：`updateTradePanel` 用 `[entry,tp,sl,dir,idx,barTs]` 签名；
+   `renderSim` 用 `curSym|cur|html` 签名（无持仓用 `'hidden'`）；`setLoading` 用 `_loadingMsg`。
+   签名未变直接 return，不碰 DOM。
+2. **全量 filter → 二分**：`simBarsBetween(data, openTs, cursorTs)` 用两次 `btcMiniLowerBound`
+   把 O(25万) 的 filter 降到 O(log n)，结果逐根一致。
+
+## 53.3 验收
+
+| 断言 | 结果 |
+|---|---|
+| 签名机制稳定、守卫存在 | 全过 |
+| simBarsBetween 与 filter 逐根一致 | 100 根 = 100 根 |
+| 真浏览器 100 次 mousemove DOM 写入 | innerHTML 61→0、textContent 93→34 |
+
+回归 **639 → 647 PASS / 0 FAIL**（§53 +8）；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`。
+
+**已知未修（非卡顿相关）**：`simReplay` 的数据源写死 `window.BTCFUT_DATA`，
+ETH 页模拟回放实际用了 BTC 数据——属数据口径 bug，留待单独立项。

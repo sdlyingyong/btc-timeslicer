@@ -140,6 +140,11 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     btcMiniWindow: (vs, vc, period) => btcMiniWindow(vs, vc, period),
     getCurSym: () => curSym, setCurSymDirect: s => { curSym = s; },
     // §48：可拖动 + 完整K线小窗
+    // §53：DOM 重绘节流（防布局抖动）
+    getTradePanelSig: () => _tradePanelSig, getSimPanelSig: () => _simPanelSig,
+    getLoadingMsg: () => _loadingMsg, callSetLoading: m => setLoading(m),
+    simBarsBetween: (data, openTs, cursorTs) => simBarsBetween(data, openTs, cursorTs),
+    callUpdateTradePanel: () => updateTradePanel(), callRenderSim: () => renderSim(),
     getBtcMiniPos: () => Object.assign({}, btcMiniPos),
     setBtcMiniPos: p => { btcMiniPos = { x: p.x, y: p.y }; },
     btcMiniClamp: (x, y) => btcMiniClamp(x, y),
@@ -3203,6 +3208,43 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const supply = { type: 'supply', price: 55000, label: '供给' };
     const se = API.miniLineEndpoints(supply, 'BTC');
     check('§52 supply 端点含价格', se && se.length === 1 && se[0].price === 55000, JSON.stringify(se));
+  }
+
+  // ============ 53. DOM 写入去重（消除布局抖动，解决卡顿）============
+  // 用户：「为啥卡卡的，研究下底层」。实测：100 次 mousemove → 6541 次强制样式布局、
+  // 61 次 innerHTML 重建、415 次 getElementById。根因：draw 每帧无差别 renderSim + updateTradePanel。
+  {
+    // 53.1 签名机制存在且稳定：连续调用不抛异常、签名保持
+    let threw = false;
+    try { API.callUpdateTradePanel(); API.callUpdateTradePanel(); API.callRenderSim(); API.callRenderSim(); }
+    catch (e) { threw = true; }
+    check('§53 重复调用 UI 更新不抛异常', !threw);
+    const sig1 = API.getTradePanelSig(), sim1 = API.getSimPanelSig();
+    try { API.callUpdateTradePanel(); API.callRenderSim(); } catch (e) {}
+    check('§53 tradePanel 签名稳定（内容未变）', API.getTradePanelSig() === sig1, String(sig1));
+    check('§53 simPanel 签名稳定（内容未变）', API.getSimPanelSig() === sim1, String(sim1));
+
+    // 53.2 静态守卫：两个函数都在 DOM 写入前有签名比较，draw 仍每帧调用它们（靠签名去重）
+    const src53 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§53 setLoading 内容未变不写 DOM（有 _loadingMsg 守卫）',
+      /if \(s === _loadingMsg\) return;/.test(src53));
+    check('§53 updateTradePanel 有签名早退守卫',
+      /if \(sig === _tradePanelSig\) return;/.test(src53));
+    check('§53 renderSim 有签名早退守卫',
+      /if \(sig === _simPanelSig\) return;/.test(src53) &&
+      /if \(_simPanelSig === 'hidden'\) return;/.test(src53));
+
+    // 53.3 simReplay 每帧全量 filter 25 万根 → 二分切片，结果须与 filter 完全一致
+    const simData = DATA['1d'];
+    const oTs = simData[100][0], cTs = simData[200][0];
+    const expect = simData.filter(b => b[0] > oTs && b[0] <= cTs);
+    const got = API.simBarsBetween(simData, oTs, cTs);
+    check('§53 simBarsBetween 与 filter 结果逐根一致',
+      got.length === expect.length && got.every((b, i) => b === expect[i]),
+      'filter=' + expect.length + ' 二分=' + got.length);
+    check('§53 simReplay 不再用全量 filter',
+      !/data\.filter\(b => b\[0\] > pos\.openTs/.test(src53) &&
+      /simBarsBetween\(data, pos\.openTs, cursorTs\)/.test(src53));
   }
 
   // ============ 汇总 ============
