@@ -169,6 +169,8 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     // §52：小窗十字光标 + 画线显示
     miniTsToX: (ts, vs, vc, period) => miniTsToX(ts, vs, vc, period),
     miniLineEndpoints: (ln, sym) => miniLineEndpoints(ln, sym),
+    // §54：小窗画线裁剪
+    miniLineClipY: (price, pmin, pmax, yTop, yBot) => miniLineClipY(price, pmin, pmax, yTop, yBot),
     setLinesStore: (sym, arr) => { linesStore[sym] = arr; lines = arr; },
     getLines: () => lines,
     setHover: (x, y) => { hover.x = x; hover.y = y; },
@@ -3245,6 +3247,25 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     check('§53 simReplay 不再用全量 filter',
       !/data\.filter\(b => b\[0\] > pos\.openTs/.test(src53) &&
       /simBarsBetween\(data, pos\.openTs, cursorTs\)/.test(src53));
+  }
+
+  // ============ 54. 小窗画线裁剪（不溢出小窗）============
+  // 用户：「缩小的图里面显示的画线不太正常」。实测：trend 斜线两端超出小窗价格区，
+  // 紫色虚线画到小窗外的主图区域。根因：paintMiniLines 无 clip、无价格裁剪。
+  {
+    // 54.1 裁剪函数：价格在小窗范围内→返回映射 y；超界→null（不画到窗外）
+    const yIn = API.miniLineClipY(60000, 50000, 70000, 20, 180);
+    check('§54 区间内价格返回有效 y', yIn !== null && yIn >= 20 && yIn <= 180, 'y=' + yIn);
+    check('§54 高于上界返回 null', API.miniLineClipY(99999, 50000, 70000, 20, 180) === null);
+    check('§54 低于下界返回 null', API.miniLineClipY(1, 50000, 70000, 20, 180) === null);
+    check('§54 边界值仍有效', API.miniLineClipY(70000, 50000, 70000, 20, 180) !== null &&
+      API.miniLineClipY(50000, 50000, 70000, 20, 180) !== null);
+    check('§54 非法价格返回 null', API.miniLineClipY(NaN, 50000, 70000, 20, 180) === null);
+
+    // 54.2 静态守卫：paintMiniLines 有 clip + 裁剪调用
+    const src54 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§54 画线绘制有小窗矩形 clip', /ctx\.clip\(\)/.test(src54) &&
+      /miniLineClipY/.test(src54));
   }
 
   // ============ 汇总 ============

@@ -4337,6 +4337,12 @@ function miniLineEndpoints(ln, sym) {
   }
   return pts;
 }
+// §54：价格是否在小窗价格区内 → 返回映射 y，否则 null（防止画线画到小窗外）
+function miniLineClipY(price, pmin, pmax, yTop, yBot) {
+  if (!isFinite(price) || !isFinite(pmin) || !isFinite(pmax) || pmax <= pmin) return null;
+  if (price < pmin || price > pmax) return null;
+  return yBot - (price - pmin) / (pmax - pmin) * (yBot - yTop);
+}
 // §52：时间戳 → 小窗 x，但基于小窗自己的 bars（miniSym 数据），与主图/标的无关
 function miniTsToXInBars(ts, bars, gx0, gw) {
   if (!bars.length || gw <= 0) return gx0;
@@ -4345,8 +4351,14 @@ function miniTsToXInBars(ts, bars, gx0, gw) {
   return gx0 + frac * gw;
 }
 // §52：在小窗内画"另一个标的"的画线（miniSym 的 linesStore），用小窗自己的坐标系
-function paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP) {
+function paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP, pmin, pmax) {
   const arr = (typeof linesStore !== 'undefined' && linesStore[miniSym]) || [];
+  if (!arr.length) return;
+  // §54：先设裁剪矩形——所有画线都限制在小窗价格区内，斜线两端超界时自动截断
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(gx0, priceTop, gw, priceBot - priceTop);
+  ctx.clip();
   for (const ln of arr) {
     const pts = miniLineEndpoints(ln, miniSym);
     if (!pts.length) continue;
@@ -4355,15 +4367,14 @@ function paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP) {
     ctx.save();
     ctx.strokeStyle = col; ctx.lineWidth = 1.1; ctx.setLineDash([5, 3]);
     if (pts.every(p => p.ts == null)) {
-      // 水平线类：跨小窗画横线（裁剪在价格区内）
+      // 水平线类：跨小窗画横线（价格在区间内才画）
       for (const p of pts) {
-        if (!isFinite(p.price)) continue;
-        const y = yP(p.price);
-        if (y < priceTop || y > priceBot) continue;
+        const y = miniLineClipY(p.price, pmin, pmax, priceTop, priceBot);
+        if (y == null) continue;
         ctx.beginPath(); ctx.moveTo(gx0, y); ctx.lineTo(gx0 + gw, y); ctx.stroke();
       }
     } else {
-      // 时间锚定线：按 ts 在小窗 bars 内定位 x
+      // 时间锚定线：按 ts 在小窗 bars 内定位 x；clip 保证斜线不溢出小窗
       ctx.beginPath();
       pts.forEach((p, i) => {
         const x = miniTsToXInBars(p.ts, bars, gx0, gw), y = yP(p.price);
@@ -4373,6 +4384,7 @@ function paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP) {
     }
     ctx.restore();
   }
+  ctx.restore();  // §54：还原 clip
 }
 
 // §48：小窗专用 EMA（独立计算，不碰主图 emaFull 缓存）。不足周期返回 NaN。
@@ -4434,7 +4446,8 @@ function paintBtcMini(vs, vc) {
     const volTop = priceBot + gap, volBot = r.y + r.h - 8;
 
     // 背景 + 边框 + 标题栏（标题栏底色略亮，提示可拖动）
-    ctx.fillStyle = 'rgba(10,14,22,0.92)';
+    // §54：不透明背景——完全遮住主图内容（EMA/标签/画线），避免透出干扰
+    ctx.fillStyle = '#0c1119';
     ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.fillStyle = 'rgba(30,38,54,0.9)';
     ctx.fillRect(r.x, r.y, r.w, BTC_MINI_TITLE_H);
@@ -4507,7 +4520,7 @@ function paintBtcMini(vs, vc) {
     ctx.fillText(last.toFixed(2), r.x + r.w - padR + 2, yP(last) + 3);
 
     // §52：小窗内画 miniSym 的画线（与主图共享同一套时间戳锚定，切标的各自独立）
-    paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP);
+    paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP, pmin, pmax);
 
     // §52：小窗十字光标 —— 主图光标 hover.x → 时间戳 → 小窗 x 竖线（同步联动）
     if (toolMode === 'cursor' && hover.x >= PAD_L && hover.x <= PAD_L + (SCALE.plotW || 0)) {

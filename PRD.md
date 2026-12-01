@@ -3618,3 +3618,35 @@ if (len > 0 && len < need) {
 
 **已知未修（非卡顿相关）**：`simReplay` 的数据源写死 `window.BTCFUT_DATA`，
 ETH 页模拟回放实际用了 BTC 数据——属数据口径 bug，留待单独立项。
+
+---
+
+# §54 小窗画线溢出（缩略图画线不正常，已修）
+
+用户：「缩小的图里面显示的画线不太正常」。真浏览器复现：在 BTC 画 trend 斜线后切回 ETH，
+小窗（显示 BTC）里的紫色斜线**斜穿出小窗边框**，画到主图 ETH 区域；主图 EMA 线/标签也透出小窗。
+
+## 54.1 根因
+
+`paintMiniLines`（§52）绘制画线时：
+- 没有 `ctx.clip()` —— 斜线两端 price 超出小窗价格区时直接画到窗外；
+- 小窗背景 `rgba(10,14,22,0.92)` 半透明 —— 主图 EMA 线/标签透出干扰。
+
+## 54.2 修复（`share/app.js`）
+
+- 新增 `miniLineClipY(price,pmin,pmax,yTop,yBot)`：价格超界返回 null（水平线不画）。
+- `paintMiniLines` 开头 `ctx.rect(gx0,priceTop,gw,priceBot-priceTop)` + `ctx.clip()`：
+  斜线自动截断在小窗价格区内；结束 `ctx.restore()` 还原 clip，不影响主图。
+- 小窗背景改不透明 `#0c1119`，彻底遮住主图透出。
+
+## 54.3 验收
+
+| 断言 | 结果 |
+|---|---|
+| miniLineClipY 区间内有效、超界 null、边界有效、NaN null | 全过 |
+| 画线绘制有 ctx.clip() 守卫 | 通过 |
+| 真浏览器：trend 斜线不再溢出小窗、背景不透出 | 通过 |
+| 缩小到全历史后小窗 hline 仍在窗内 | 通过 |
+
+回归 **647 → 653 PASS / 0 FAIL**（§54 +6）；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`；
+真浏览器 `/tmp/line_fixed.png`（斜线截断）、`/tmp/line_zoomout.png`（缩小后正常）。
