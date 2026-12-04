@@ -239,9 +239,12 @@ function tsMin(v) {
   return new Date(v.replace(/-/g, '/')).getTime() / 60000;
 }
 let logScale = false;
+// §55：反向看图（多空对调）——价格轴上下翻转，把下跌形态显示成上涨形态。
+//        只翻转价格轴映射（K线/EMA/刻度/画线/光标自动跟随），成交量柱方向不变。
+let invertAxis = false;
 // 视图偏好持久化（localStorage，跨会话记住习惯）
 const PREFS_KEY = STORAGE_NS + 'kline_view_prefs_v1';
-const PREFS = ['ema20', 'ema120', 'logscale', 'keepTime'];
+const PREFS = ['ema20', 'ema120', 'logscale', 'keepTime', 'invertaxis'];
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -252,6 +255,7 @@ function loadPrefs() {
       if (el && typeof p[id] === 'boolean') el.checked = p[id];
     }
     if (typeof p.volFrac === 'number') volFrac = Math.max(0.06, Math.min(0.6, p.volFrac));
+    invertAxis = !!(document.getElementById('invertaxis') && document.getElementById('invertaxis').checked);
   } catch (e) {}
 }
 function savePrefs() {
@@ -827,18 +831,31 @@ function drawTrades() {
   ctx.restore();
 }
 function logP(p) { return Math.log(Math.max(p, 1e-9)); }
-// 价格↔Y像素 映射（线性 / 对数 二选一）
+// 价格↔Y像素 映射（线性 / 对数 二选一；§55 反向看图时整体上下翻转）
+// 内部先算标准映射 t∈[0,1]（t=0 高价在上），翻转时用 1-t，pY 用对称逆变换。
 function makeYMap(mainTop, mainBot, pmin, pmax) {
+  // t = 价格在区间内的归一化位置：pmin→0，pmax→1
+  const tOf = p => (p - pmin) / (pmax - pmin);
+  // 屏幕 y：默认 t=1(高价)→mainTop；翻转后 t=1(高价)→mainBot
+  const yOfT = t => invertAxis ? mainTop + t * (mainBot - mainTop)
+                               : mainBot - t * (mainBot - mainTop);
+  // 逆：由 y 求 t
+  const tOfY = y => invertAxis ? (y - mainTop) / (mainBot - mainTop)
+                               : (mainBot - y) / (mainBot - mainTop);
   if (logScale) {
     const Lmin = logP(pmin), Lmax = logP(pmax);
     return {
-      yP: p => mainBot - (logP(p) - Lmin) / (Lmax - Lmin) * (mainBot - mainTop),
-      pY: y => Math.exp(Lmin + (mainBot - y) / (mainBot - mainTop) * (Lmax - Lmin))
+      yP: p => invertAxis
+        ? mainTop + (logP(p) - Lmin) / (Lmax - Lmin) * (mainBot - mainTop)
+        : mainBot - (logP(p) - Lmin) / (Lmax - Lmin) * (mainBot - mainTop),
+      pY: y => invertAxis
+        ? Math.exp(Lmin + (y - mainTop) / (mainBot - mainTop) * (Lmax - Lmin))
+        : Math.exp(Lmin + (mainBot - y) / (mainBot - mainTop) * (Lmax - Lmin))
     };
   }
   return {
-    yP: p => mainBot - (p - pmin) / (pmax - pmin) * (mainBot - mainTop),
-    pY: y => pmin + (mainBot - y) / (mainBot - mainTop) * (pmax - pmin)
+    yP: p => yOfT(tOf(p)),
+    pY: y => pmin + tOfY(y) * (pmax - pmin)
   };
 }
 // 对数坐标下生成 1/2/5×10^n 的人眼友好刻度
@@ -3004,6 +3021,7 @@ document.getElementById('resetSession').addEventListener('click', () => {
 ['ema20', 'ema120'].forEach(id => document.getElementById(id).addEventListener('change', () => { savePrefs(); draw(); }));
 document.getElementById('contDraw').addEventListener('change', e => { continuousDraw = e.target.checked; });
 document.getElementById('logscale').addEventListener('change', e => { logScale = e.target.checked; savePrefs(); draw(); });
+document.getElementById('invertaxis').addEventListener('change', e => { invertAxis = e.target.checked; savePrefs(); draw(); });
 document.getElementById('keepTime').addEventListener('change', e => { keepCursorTime = e.target.checked; savePrefs(); });
 // 交割单导入 / 标注
 document.getElementById('importTrades').addEventListener('click', () => document.getElementById('tradeFile').click());

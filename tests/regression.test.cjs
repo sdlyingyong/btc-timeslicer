@@ -218,6 +218,10 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     ethShardOf, ethRegisterExisting, ethLoadYear, ethLoadAll, ethReset, ethBootstrap,
     ethLoadedYears, ethFailedYears, ethPendingYears, ethProgress, ethProgressText, ethMaterialize,
     getEthKey: () => (typeof ETH_KEY === 'undefined' ? null : ETH_KEY),
+    // §55：反向看图（价格轴上下翻转）
+    setInvertAxis: v => { invertAxis = !!v; }, getInvertAxis: () => invertAxis,
+    setLogScale: v => { logScale = !!v; },
+    makeYMap: (top, bot, lo, hi) => makeYMap(top, bot, lo, hi),
     // §19.5 UI 控制器 + 渲染数据
     simMarks, simOpenAtCursor, simAddAtCursor, simExitAtCursor, simCursorTs, simCursorPrice, simLeverage, simStopVal, simSizeVal, drawSim, renderSim
   };`);
@@ -3266,6 +3270,42 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const src54 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
     check('§54 画线绘制有小窗矩形 clip', /ctx\.clip\(\)/.test(src54) &&
       /miniLineClipY/.test(src54));
+  }
+
+  // ============ 55. 反向看图（价格轴上下翻转 = 多空对调）============
+  // 用户：「看盘和复盘增加按钮反向看图表，多空对调，用多的方式看空的趋势」。
+  // 确认：价格轴上下翻转（K线/EMA/刻度/画线跟着翻，成交量不变），加在 BTC复盘+看盘+ETH复盘。
+  {
+    // 55.1 默认不翻转：高价在上（yP(hi) 靠近 mainTop）
+    API.setInvertAxis(false); API.setLogScale(false);
+    const m0 = API.makeYMap(0, 100, 100, 200);
+    check('§55 默认：高价 y 小（在上）', m0.yP(200) < m0.yP(100), m0.yP(200) + ' < ' + m0.yP(100));
+    check('§55 默认：yP/pY 往返一致', Math.abs(m0.pY(m0.yP(150)) - 150) < 1e-9);
+
+    // 55.2 翻转：高价在下（yP(hi) 靠近 mainBot），pY 往返仍精确
+    API.setInvertAxis(true);
+    const m1 = API.makeYMap(0, 100, 100, 200);
+    check('§55 翻转：高价 y 大（在下）', m1.yP(200) > m1.yP(100), m1.yP(200) + ' > ' + m1.yP(100));
+    check('§55 翻转：yP/pY 往返一致', Math.abs(m1.pY(m1.yP(150)) - 150) < 1e-9,
+      '往返=' + m1.pY(m1.yP(150)));
+    check('§55 翻转：区间中点仍在中间', Math.abs(m1.yP(150) - 50) < 1e-9, 'y=' + m1.yP(150));
+    check('§55 翻转：边界不越界', m1.yP(100) >= 0 && m1.yP(200) <= 100);
+
+    // 55.3 对数坐标下翻转也要正确
+    API.setLogScale(true);
+    const m2 = API.makeYMap(0, 100, 100, 200);
+    check('§55 对数+翻转：高价在下', m2.yP(200) > m2.yP(100));
+    check('§55 对数+翻转：yP/pY 往返一致', Math.abs(m2.pY(m2.yP(150)) - 150) < 1e-6,
+      '往返=' + m2.pY(m2.yP(150)));
+    API.setLogScale(false); API.setInvertAxis(false);
+
+    // 55.4 HTML：三个入口都有 invert 复选框（build 后派生页同步）
+    const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    check('§55 index.html 有反向复选框', /id="invertaxis"/.test(htmlSrc));
+    for (const p of ['live/index.html', 'eth/index.html']) {
+      const s = fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+      check('§55 ' + p + ' 同步反向复选框', /id="invertaxis"/.test(s));
+    }
   }
 
   // ============ 汇总 ============
