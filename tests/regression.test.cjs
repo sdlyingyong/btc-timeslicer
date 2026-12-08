@@ -221,10 +221,16 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     // §55：反向看图（价格轴上下翻转）
     setInvertAxis: v => { invertAxis = !!v; }, getInvertAxis: () => invertAxis,
     setLogScale: v => { logScale = !!v; },
+    // §56：小窗关闭 + option+i 快捷键
+    btcMiniCloseHit: (mx, my) => btcMiniCloseHit(mx, my),
+    callBtcMiniClose: () => btcMiniClose(),
+    fireKey: (k, opts) => window.__fireKeyForTest(k, opts),
     makeYMap: (top, bot, lo, hi) => makeYMap(top, bot, lo, hi),
     // §19.5 UI 控制器 + 渲染数据
     simMarks, simOpenAtCursor, simAddAtCursor, simExitAtCursor, simCursorTs, simCursorPrice, simLeverage, simStopVal, simSizeVal, drawSim, renderSim
   };`);
+// §56：让页面作用域能触发外层 wkd（keydown 回调），用于测快捷键
+sandbox.window.__fireKeyForTest = (k, opts) => { let prevented = false; wkd(Object.assign({ key: k, preventDefault() { prevented = true; } }, opts || {})); return prevented; };
 fn(sandbox.window, sandbox.document, sandbox.localStorage, async () => ({}), sandbox.location, console, canvasMock, 1);
 const API = sandbox.window.__API__;
 
@@ -3305,6 +3311,38 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     for (const p of ['live/index.html', 'eth/index.html']) {
       const s = fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
       check('§55 ' + p + ' 同步反向复选框', /id="invertaxis"/.test(s));
+    }
+  }
+
+  // ============ 56. 小窗可关闭 + Option+I 快捷键切换反向 ============
+  // 用户：「复盘那个可以点击隐藏小窗」「加个 option+i 快捷键执行反向切换，增加小窗缩放可以关掉」。
+  {
+    // 56.1 小窗关闭命中：× 在 ⇄ 右侧；互换/窗体不误触关闭
+    const r56 = API.btcMiniRect();
+    check('§56 小窗 × 命中为 true', API.btcMiniCloseHit(r56.x + r56.w - 34, r56.y + 10) === true);
+    check('§56 ⇄ 位置不误触关闭', API.btcMiniCloseHit(r56.x + r56.w - 62, r56.y + 10) === false);
+    check('§56 窗体内部不误触关闭', API.btcMiniCloseHit(r56.x + 20, r56.y + 60) === false);
+    check('§56 默认小窗开启', API.btcMiniEnabled() === true);
+    API.callBtcMiniClose();
+    check('§56 点 × 后小窗关闭', API.btcMiniEnabled() === false);
+    API.setBtcMiniEnabled(true);   // 还原
+
+    // 56.2 Option+I 快捷键：默认关→开→关，且 preventDefault
+    API.setInvertAxis(false);
+    const p1 = API.fireKey('i', { altKey: true, code: 'KeyI' });
+    check('§56 Option+I 打开反向', API.getInvertAxis() === true);
+    check('§56 Option+I 阻止默认行为', p1 === true);
+    const p2 = API.fireKey('I', { altKey: true, code: 'KeyI' });
+    check('§56 再按 Option+I 关闭反向', API.getInvertAxis() === false, 'prevented=' + p2);
+
+    // 56.3 普通 i 键（无 Option）不触发反向
+    API.fireKey('i', {});
+    check('§56 单独 i 键不触发反向', API.getInvertAxis() === false);
+
+    // 56.4 四个入口 HTML 都有 minichart 复选框
+    for (const p of ['index.html', 'live/index.html', 'watch/index.html', 'eth/index.html']) {
+      const s = fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
+      check('§56 ' + p + ' 有小窗复选框', /id="minichart"/.test(s));
     }
   }
 

@@ -3650,3 +3650,68 @@ ETH 页模拟回放实际用了 BTC 数据——属数据口径 bug，留待单�
 
 回归 **647 → 653 PASS / 0 FAIL**（§54 +6）；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`；
 真浏览器 `/tmp/line_fixed.png`（斜线截断）、`/tmp/line_zoomout.png`（缩小后正常）。
+
+---
+
+# §55 反向看图（多空对调：价格轴上下翻转）
+
+用户：「看盘和复盘增加一个按钮反向看图表，多空对调，用多的方式看空的趋势」。
+确认：**价格轴上下翻转**，加在 BTC 复盘 + 看盘 + ETH 复盘（watch 因共用生成也带上，不用即可）。
+
+## 55.1 实现（`share/app.js` + `index.html`）
+
+- `invertAxis` 开关（默认 false），放入 PREFS 持久化（`kline_view_prefs_v1`）。
+- `makeYMap` 统一处理翻转：**线性分支**用 `yOfT(tOf(p))` / `tOfY(y)`，**对数分支**显式双分支；
+  翻转时 t=1(高价)→mainBot（下），t=0(低价)→mainTop（上）。`pY` 用对称逆变换，往返精确。
+- 影响范围：K 线、EMA、价格刻度、画线、十字光标**全部自动跟随**（都走 SCALE.yP/pY）；
+  **成交量柱方向不变**（仍自下而上），符合"只翻价格轴"。
+- UI：坐标组加 `反向` 复选框（id=invertaxis，粉色开关），change 时 `savePrefs(); draw();`。
+- 四个入口共用 app.js；改 index.html 后用 `node build_live.cjs` 派生 live/watch/eth。
+
+## 55.2 验收
+
+| 断言 | 结果 |
+|---|---|
+| 默认高价在上、翻转后高价在下 | 通过（yP(200): 0 → 100） |
+| 线性/对数下 yP/pY 往返一致 | 通过（误差 <1e-6） |
+| 三个入口 HTML 都有 invertaxis 复选框 | 通过 |
+| 真浏览器勾选反向 | 刻度上小下大(1371→2913)、K线镜像、成交量不变、偏好持久化 invertaxis:true |
+
+回归 **+11 条 §55 断言通过**；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`。
+
+**注意**：`channel 删除` 1 条 FAIL 在本次改动前就存在（数据更新到 12-02 后价格区间变化，
+测试里 channel 经拖拽后 y1 落在视口外，点选删除落空），非本次引入；数据文件未提交（自动任务更新，保持原样）。
+
+---
+
+# §56 小窗可关闭 + Option+I 快捷键切换反向
+
+用户：「复盘那个可以点击隐藏小窗」「再加个 option+i 键位执行反向图标切换，增加小窗缩放可以关掉」。
+方案：小窗标题栏加 `×` 点击隐藏；侧栏"视图"组加"小窗"复选框用于恢复；状态持久化。
+
+## 56.1 实现（`share/app.js` + `index.html`）
+
+- **TDZ 修复**：`btcMiniOn` 声明从文件后段（4144）提前到 prefs 区（246），因 `loadPrefs()` 在前段（3312）调用，
+  否则 loadPrefs 里访问它会 ReferenceError。
+- `PREFS` 加 `minichart`；`loadPrefs` 读 `p.minichart===false` 时关小窗；`savePrefs` 自动记录。
+- `btcMiniCloseHit()`：标题栏 `×` 命中区（r.w-34，与 ⇄ 的 r.w-62 分开）；`btcMiniClose()` 关小窗+同步复选框+持久化+重绘。
+- mousedown 优先级：`×` 关闭 > ⇄ 互换 > 右下角缩放 > 标题拖动 > 窗体联动光标。
+- 标题栏绘制 `×`（红色）与 ⇄（蓝色）并列；标题文字简化为 `BTC · 大盘`（去掉冗长提示）。
+- 侧栏"视图"组加 `minichart` 复选框（粉色开关），change 时切 `btcMiniOn`+持久化+重绘。
+- **Option+I 快捷键**：keydown 里 `e.altKey && (e.code==='KeyI'||key==='i')` → 切 `invertAxis`+同步复选框+
+  `savePrefs`+`draw`+`preventDefault`；输入框内不拦截；跳转对话框打开时（goToOpen）被整体屏蔽。
+
+## 56.2 验收
+
+| 断言 | 结果 |
+|---|---|
+| × 命中、⇄/窗体不误触、点 × 后关闭 | 全过 |
+| Option+I 开→关、preventDefault、单独 i 不触发 | 全过 |
+| 四入口 HTML 都有 minichart 复选框 | 全过 |
+| 真浏览器点 × → 复选框 false、prefs minichart:false、小窗消失 | 通过 |
+| 真浏览器 Option+I → 反向 true、prefs invertaxis:true | 通过 |
+| 真浏览器侧栏复选框 → 小窗恢复 | 通过 |
+
+回归 **663 → 676 PASS / 1 FAIL**（§56 +13；唯一 FAIL `channel 删除` 为数据更新导致的既有失败）；
+冒烟 **63 PASS / 0 FAIL**；build check `[OK]`；
+真浏览器：`/tmp/mini_closed56.png`（小窗消失）、`/tmp/mini_reopen56.png`（恢复+反向）。

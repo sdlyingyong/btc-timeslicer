@@ -242,9 +242,11 @@ let logScale = false;
 // §55：反向看图（多空对调）——价格轴上下翻转，把下跌形态显示成上涨形态。
 //        只翻转价格轴映射（K线/EMA/刻度/画线/光标自动跟随），成交量柱方向不变。
 let invertAxis = false;
+// §56：小窗显示开关——声明提前（loadPrefs 在文件前段调用，避免 TDZ）
+let btcMiniOn = true;
 // 视图偏好持久化（localStorage，跨会话记住习惯）
 const PREFS_KEY = STORAGE_NS + 'kline_view_prefs_v1';
-const PREFS = ['ema20', 'ema120', 'logscale', 'keepTime', 'invertaxis'];
+const PREFS = ['ema20', 'ema120', 'logscale', 'keepTime', 'invertaxis', 'minichart'];
 function loadPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
@@ -256,6 +258,9 @@ function loadPrefs() {
     }
     if (typeof p.volFrac === 'number') volFrac = Math.max(0.06, Math.min(0.6, p.volFrac));
     invertAxis = !!(document.getElementById('invertaxis') && document.getElementById('invertaxis').checked);
+    // §56：小窗开关——checkbox 缺省 checked，但持久化里显式 false 时要关掉
+    const miniCb = document.getElementById('minichart');
+    btcMiniOn = !(miniCb && typeof p.minichart === 'boolean' && p.minichart === false);
   } catch (e) {}
 }
 function savePrefs() {
@@ -2339,7 +2344,9 @@ canvas.addEventListener('mousedown', e => {
 
   // §48/§49/§51：BTC 小窗 —— 互换图标、右下角缩放、标题栏拖动、窗内点击联动光标
   if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(mx, my)) {
-    if (btcMiniSwapHit(mx, my)) {
+    if (btcMiniCloseHit(mx, my)) {
+      btcMiniClose();                      // §56：点 × 关闭小窗
+    } else if (btcMiniSwapHit(mx, my)) {
       // §51：点标题栏互换图标 → 主图/小窗互换（BTC↔ETH），同周期同时间窗
       switchSymbolWithWindow(curSym === 'BTC' ? 'ETH' : 'BTC');
     } else if (btcMiniResizeHit(mx, my)) {
@@ -2487,7 +2494,7 @@ canvas.addEventListener('mousemove', e => {
 
   // §51：光标在小窗内 → 主图十字光标联动到同一时间（不滚动视图）
   if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(hover.x, hover.y)) {
-    canvas.style.cursor = btcMiniSwapHit(hover.x, hover.y) ? 'pointer' :
+    canvas.style.cursor = (btcMiniSwapHit(hover.x, hover.y) || btcMiniCloseHit(hover.x, hover.y)) ? 'pointer' :
                           btcMiniResizeHit(hover.x, hover.y) ? 'nwse-resize' :
                           btcMiniTitleHit(hover.x, hover.y) ? 'move' : 'crosshair';
     if (!btcMiniTitleHit(hover.x, hover.y) && !btcMiniResizeHit(hover.x, hover.y)) {
@@ -2650,6 +2657,16 @@ canvas.addEventListener('mouseleave', () => { if (!drag) { hover.x = -1; hover.y
 // 键盘
 window.addEventListener('keydown', e => {
   if (goToOpen) return;   // 跳转对话框打开时屏蔽全部快捷键（含 Delete/箭头，避免误操作画线）
+  // §56：Option(Alt)+I 切换反向看图（多空对调）。输入框内不拦截，避免干扰文字输入。
+  if (e.altKey && (e.code === 'KeyI' || e.key === 'i' || e.key === 'I')) {
+    if (/^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '')) return;
+    e.preventDefault();
+    invertAxis = !invertAxis;
+    const cb = document.getElementById('invertaxis');
+    if (cb) cb.checked = invertAxis;
+    savePrefs(); draw();
+    return;
+  }
   if (e.key === 'Delete' || e.key === 'Del' || e.key === 'Backspace') {
     if (selectedLine) { lines = lines.filter(l => l !== selectedLine); selectedLine = null; draw(); scheduleSessionSave(); }
     return;
@@ -3022,6 +3039,7 @@ document.getElementById('resetSession').addEventListener('click', () => {
 document.getElementById('contDraw').addEventListener('change', e => { continuousDraw = e.target.checked; });
 document.getElementById('logscale').addEventListener('change', e => { logScale = e.target.checked; savePrefs(); draw(); });
 document.getElementById('invertaxis').addEventListener('change', e => { invertAxis = e.target.checked; savePrefs(); draw(); });
+document.getElementById('minichart').addEventListener('change', e => { btcMiniOn = e.target.checked; savePrefs(); draw(); });
 document.getElementById('keepTime').addEventListener('change', e => { keepCursorTime = e.target.checked; savePrefs(); });
 // 交割单导入 / 标注
 document.getElementById('importTrades').addEventListener('click', () => document.getElementById('tradeFile').click());
@@ -4141,7 +4159,6 @@ if (APP_INSTANCE === 'eth' && ethShouldRun()) {
 // 口径：ETH 视口起止时间戳 → BTC 同期数据二分定位 → BTC 首根=0% → 相对涨跌曲线。
 // 只在 ETH 复盘实例绘制；鼠标落在小窗内直接 return，绝不干扰画线/平移/缩放。
 // =====================================================================
-let btcMiniOn = true;
 // §48：小窗升级为完整 BTC K线图（K线+EMA+成交量），窗口放大；位置可拖动并持久化。
 const BTC_MINI_KEY = STORAGE_NS + 'kline_btc_mini_pos_v1';
 const BTC_MINI_PAD = 14;          // 距主图右上角留白
@@ -4292,6 +4309,20 @@ function btcMiniSwapHit(mx, my) {
   const r = btcMiniRect();
   const cx = r.x + r.w - 62, cy = r.y + BTC_MINI_TITLE_H / 2;
   return mx >= cx - 10 && mx <= cx + 10 && my >= cy - 9 && my <= cy + 9;
+}
+// §56：标题栏 × 关闭图标命中区（在 ⇄ 右侧）
+function btcMiniCloseHit(mx, my) {
+  const r = btcMiniRect();
+  const cx = r.x + r.w - 34, cy = r.y + BTC_MINI_TITLE_H / 2;
+  return mx >= cx - 10 && mx <= cx + 10 && my >= cy - 9 && my <= cy + 9;
+}
+// §56：关闭小窗（同步复选框 + 持久化，侧栏复选框可再打开）
+function btcMiniClose() {
+  btcMiniOn = false;
+  const cb = document.getElementById('minichart');
+  if (cb) cb.checked = false;
+  savePrefs();
+  draw();
 }
 // §51：把小窗点击的时间映射为主图十字光标 x（主图可见范围内则精确定位，否则夹到边缘）
 function btcMiniSyncCrosshair(ts) {
@@ -4478,10 +4509,11 @@ function paintBtcMini(vs, vc) {
     ctx.stroke();
     ctx.font = '11px "SFMono-Regular", Consolas, monospace';
     ctx.textAlign = 'left'; ctx.fillStyle = '#cdd3e0';
-    ctx.fillText(miniSym + (miniSym === 'BTC' ? ' · 大盘（点 ⇄ 互换）' : ' · 标的（点 ⇄ 互换）'), r.x + padL, r.y + 13);
-    // §51：互换图标 ⇄（点此把小窗放大为主图）
-    ctx.textAlign = 'center'; ctx.fillStyle = '#7ec8ff'; ctx.font = '13px system-ui, sans-serif';
-    ctx.fillText('⇄', r.x + r.w - 62, r.y + 14);
+    ctx.fillText(miniSym + (miniSym === 'BTC' ? ' · 大盘' : ' · 标的'), r.x + padL, r.y + 13);
+    // §51：互换图标 ⇄（点此把小窗放大为主图）；§56：× 关闭小窗
+    ctx.textAlign = 'center'; ctx.font = '13px system-ui, sans-serif';
+    ctx.fillStyle = '#7ec8ff'; ctx.fillText('⇄', r.x + r.w - 62, r.y + 14);
+    ctx.fillStyle = '#ff8a8a'; ctx.fillText('×', r.x + r.w - 34, r.y + 14);
     ctx.font = '11px "SFMono-Regular", Consolas, monospace';
     ctx.textAlign = 'right';
     if (bars.length) {
