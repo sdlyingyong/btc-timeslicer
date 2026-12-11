@@ -220,6 +220,8 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     getEthKey: () => (typeof ETH_KEY === 'undefined' ? null : ETH_KEY),
     // §55：反向看图（价格轴上下翻转）
     setInvertAxis: v => { invertAxis = !!v; }, getInvertAxis: () => invertAxis,
+    // §57：反向状态箭头（右上角半透明向下箭头）
+    invertArrowPos: () => invertArrowPos(), paintInvertArrow: () => paintInvertArrow(),
     setLogScale: v => { logScale = !!v; },
     // §56：小窗关闭 + option+i 快捷键
     btcMiniCloseHit: (mx, my) => btcMiniCloseHit(mx, my),
@@ -3344,6 +3346,33 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
       const s = fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
       check('§56 ' + p + ' 有小窗复选框', /id="minichart"/.test(s));
     }
+  }
+
+  // ============ 57. 反向状态箭头（右上角半透明向下箭头）============
+  // 用户：「翻转的时候提供右上角显示一个半透明的反向箭头，指向下方」。
+  {
+    // 57.1 箭头位置：价格区右上角；小窗可见时下移到小窗下方（不重叠）
+    const pos1 = API.invertArrowPos();
+    check('§57 箭头位置在右上区域', pos1 && pos1.x > 900 && pos1.y < 260,
+      JSON.stringify(pos1));
+    check('§57 箭头尺寸合理（16~40px）', pos1 && pos1.sz >= 16 && pos1.sz <= 40, 'sz=' + (pos1 && pos1.sz));
+
+    // 57.2 开关：关闭反向上箭头函数不绘制；开启才绘制
+    API.setInvertAxis(false);
+    const n0 = ctxStrokes.length; API.paintInvertArrow();
+    check('§57 未反向时不绘制箭头', ctxStrokes.length === n0);
+    API.setInvertAxis(true);
+    API.paintInvertArrow();
+    const added = ctxStrokes.slice(n0);
+    check('§57 反向时绘制向下箭头（有描边）', added.length > 0, 'strokes=' + added.length);
+    check('§57 箭头颜色为半透明粉（箭头色）', added.some(s => /ff[0-9a-f]{2}b6|invert/i.test(s.color || '')),
+      added.map(s => s.color).join(','));
+
+    // 57.3 静态守卫：draw 中调用箭头绘制，且用 globalAlpha 半透明
+    const src57 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§57 draw 调用 paintInvertArrow', /if \(invertAxis\) paintInvertArrow\(\)/.test(src57));
+    check('§57 箭头用 globalAlpha 半透明', /globalAlpha\s*=/.test(src57));
+    API.setInvertAxis(false);
   }
 
   // ============ 汇总 ============

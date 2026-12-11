@@ -1455,6 +1455,7 @@ function draw() {
     // §47：ETH 分片还没加载到当前视口（如翻到 2021-05 之前的早期年份）——
     // 主图可以不画，但 BTC 缩略图必须照常显示（BTC 是内联全量、网格公式不依赖 ETH 数据）。
     if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) paintBtcMini(viewStart, viewCount);
+    if (invertAxis) paintInvertArrow();   // §57：反向状态箭头（即使主图数据未加载也要提示）
     return;
   }
 
@@ -1866,6 +1867,7 @@ function draw() {
   // §47：ETH 复盘页画 BTC 缩略图（用网格公式算时间窗，不依赖 anyLoaded）。
   //       主图有 ETH 数据时在这画；ETH 数据没加载时由下方 !anyLoaded 分支单独画。
   if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) paintBtcMini(vs0, nVis);
+  if (invertAxis) paintInvertArrow();   // §57：反向状态箭头（画在最上层，半透明不遮挡）
   ctx.restore(); // §10 橡皮筋 translate 还原
 }
 
@@ -4391,6 +4393,47 @@ function miniLineClipY(price, pmin, pmax, yTop, yBot) {
   if (!isFinite(price) || !isFinite(pmin) || !isFinite(pmax) || pmax <= pmin) return null;
   if (price < pmin || price > pmax) return null;
   return yBot - (price - pmin) / (pmax - pmin) * (yBot - yTop);
+}
+// §57：反向状态箭头位置——主图价格区右上角；ETH 页小窗可见时下移到小窗下方，避免遮挡
+function invertArrowPos() {
+  const H = canvas.clientHeight || 700;
+  const sc = SCALE;
+  const sz = 24;
+  const right = PAD_L + (sc.plotW || (canvas.clientWidth || 1200) - PAD_L - PAD_R);
+  const x = right - sz - 14;
+  let y = (sc.mainTop != null ? sc.mainTop : PAD_T) + 16;
+  // 小窗在右上角时避让：箭头移到小窗下边缘之下
+  if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) {
+    const r = btcMiniRect();
+    if (x >= r.x - sz && x <= r.x + r.w && y <= r.y + r.h + sz) {
+      y = r.y + r.h + 12;
+      const bot = H - PAD_B - (H * volFrac) - sz - 4;   // 不进入成交量区
+      if (y > bot) y = bot;
+    }
+  }
+  return { x, y, sz };
+}
+// §57：反向看图时画一个半透明、指向下方的箭头（状态提示，不是交互控件）
+function paintInvertArrow() {
+  if (!invertAxis) return;
+  const { x, y, sz } = invertArrowPos();
+  ctx.save();
+  ctx.globalAlpha = 0.72;
+  ctx.strokeStyle = '#ff7eb6';
+  ctx.fillStyle = '#ff7eb6';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // 半透明深色底板——保证在亮/暗 K 线上都能看清箭头
+  ctx.beginPath();
+  ctx.arc(x + sz / 2, y + sz / 2, sz / 2 + 5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(12,17,25,0.55)'; ctx.fill();
+  ctx.strokeStyle = '#ff7eb6';
+  const cx = x + sz / 2, top = y + 3, bot = y + sz + 1;
+  // 竖杆
+  ctx.beginPath(); ctx.moveTo(cx, top); ctx.lineTo(cx, bot - 7); ctx.stroke();
+  // 向下箭头头部（V 形）
+  ctx.beginPath(); ctx.moveTo(cx - 7, bot - 13); ctx.lineTo(cx, bot - 4); ctx.lineTo(cx + 7, bot - 13); ctx.stroke();
+  ctx.restore();
 }
 // §52：时间戳 → 小窗 x，但基于小窗自己的 bars（miniSym 数据），与主图/标的无关
 function miniTsToXInBars(ts, bars, gx0, gw) {
