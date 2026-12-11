@@ -3414,13 +3414,48 @@ function loadJsdom() {
 }
 
 // ---------- 辅助 ----------
+// 可点击区：画布内、且在底部时间轴带（H-PAD_B）之上——落在时间轴上会被 app.js 的 mousedown
+// 时间轴分支提前 return（改成平移视图），明明 hitTest 正确却选不中；成交量分隔条 ±8 内按下会改成拖高度，也跳过。
+const CLICK_BOT = H - 52 - 6;
+const CLICK_RIGHT = W - 62 - 2;
+const VOL_HY = H - 52 - H * 0.22 - 8 - 4;
+function clickable(x, y) {
+  return x > 10 && x < CLICK_RIGHT && y > 14 && y < CLICK_BOT && Math.abs(y - VOL_HY) > 8;
+}
+// 端点会随行情/平移被挤出可视区（典型：下移后的通道 y1 映射到 py=840，远超画布高 700）。
+// 依次在「端点 → 基线中点」里挑一个确实可点击且 hitTest 命中本对象的点；挑不到返回 null（交给断言显式失败）。
+function pickClickPoint(obj) {
+  const cands = [];
+  const add = (ix, y) => { if (Number.isFinite(ix) && Number.isFinite(y)) cands.push([sx(ix), sy(y)]); };
+  for (const k of ['x1', 'x2', 'x3']) {
+    if (typeof obj[k] === 'number' && typeof obj['y' + k.slice(1)] === 'number') add(API.lnIdx(obj, k), obj['y' + k.slice(1)]);
+  }
+  if (typeof obj.x1 === 'number' && typeof obj.x2 === 'number') {
+    add((API.lnIdx(obj, 'x1') + API.lnIdx(obj, 'x2')) / 2, (obj.y1 + obj.y2) / 2);
+  }
+  const midY = 14 + CLICK_BOT / 2;
+  cands.sort((a, b) => Math.abs(a[1] - midY) - Math.abs(b[1] - midY));   // 离垂直中心最近的优先
+  for (const p of cands) {
+    if (!clickable(p[0], p[1])) continue;
+    const h = API.hitTest(p[0], p[1]);
+    if (h && h.line === obj) return p;
+  }
+  return null;
+}
 function deleteLine(type, obj) {
   // 按对象真实坐标点击命中并选中，再 Del 删除
   let px, py;
   if (type === 'hline' || type === 'supply' || type === 'demand') { px = 8 + 400; py = sy(obj.price); }
   else if (type === 'hchannel') { px = 8 + 400; py = sy(obj.price1); }
   else if (type === 'trade') { px = 600; py = sy(obj.entry); }
-  else { px = sx(API.lnIdx(obj, 'x1')); py = sy(obj.y1); }
+  else {
+    px = sx(API.lnIdx(obj, 'x1')); py = sy(obj.y1);
+    // 默认点已可点击且真命中就原样用（不影响原有行为）；否则回退到可视区内的候选点
+    if (!clickable(px, py)) {
+      const p = pickClickPoint(obj);
+      if (p) { px = p[0]; py = p[1]; }
+    }
+  }
   down(px, py);
   const sel = API.getSelected() === obj;
   up(); // 释放拖拽，避免 dragTarget 残留
