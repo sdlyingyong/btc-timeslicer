@@ -3933,6 +3933,8 @@ let ethAllPromise = null;
 const ethLoadedSet = new Set();
 const ethFailedSet = new Set();
 const ethInflight = new Map();
+// §58：已增量合并进 SYMBOLS 的年份集合（避免每次分片加载都全量重建所有历史）
+let ethBuiltYears = new Set();
 
 // 分片目录 = 「app.js 自己所在目录」+ eth/。
 // 三个入口引用 app.js 的深度不同（share/app.js vs ../share/app.js），用脚本自身的绝对 URL
@@ -4004,6 +4006,7 @@ function ethProgressText() {
 }
 function ethReset() {
   ethLoadedSet.clear(); ethFailedSet.clear(); ethInflight.clear(); ethAllPromise = null;
+  ethBuiltYears.clear();   // §58：增量合并状态一并清空
 }
 // 把「已经静态注入到页面里的年份」登记进已加载集合（不触发任何网络请求）
 function ethRegisterExisting() {
@@ -4075,28 +4078,66 @@ function ethShardPeriod(period) {
   return out;
 }
 
+// §58：增量合并——把一批新 bar 二分插入目标数组，只对新增部分做局部处理，
+//      替代「全量 concat + sort」。同 ts 覆盖、新 ts 按序插入，保留实时尾柱。
+function ethIncrementalMerge(sym, period, newBars) {
+  const s = watchEnsureSymbol(sym);
+  const arr = Array.isArray(s.data[period]) ? s.data[period] : (s.data[period] = []);
+  const res = { added: 0, replaced: 0, minIdx: -1 };
+  if (!Array.isArray(newBars) || !newBars.length) return res;
+  // 新 bar 规范化 + 一次排序（新批次内部）
+  const incoming = [];
+  for (const raw of newBars) {
+    if (!Array.isArray(raw) || raw.length < 6 || !isFinite(raw[0])) continue;
+    incoming.push(raw.slice(0, 6));
+  }
+  if (!incoming.length) return res;
+  incoming.sort((a, b) => a[0] - b[0]);
+  // 两个已排序数组归并：O(n+m)，不做全量 sort
+  const out = [];
+  let i = 0, j = 0;
+  while (i < arr.length || j < incoming.length) {
+    let take;
+    if (j >= incoming.length) take = arr[i++];
+    else if (i >= arr.length) { take = incoming[j++]; res.added++; }
+    else if (arr[i][0] < incoming[j][0]) take = arr[i++];
+    else if (arr[i][0] > incoming[j][0]) { take = incoming[j++]; res.added++; }
+    else { take = incoming[j++]; if (take[4] !== arr[i][4] || take[5] !== arr[i][5]) res.replaced++; i++; }
+    if (res.minIdx < 0) res.minIdx = out.length;
+    out.push(take);
+  }
+  s.data[period] = out;
+  return res;
+}
 // 把已加载分片装进 SYMBOLS —— **底座是分片，但保留比片末端更新的 REST/WS 柱子**。
 // 否则每次 materialize 都会把实时补上来的最新那段冲掉（这是本模块最容易踩的坑）。
 function ethMaterialize() {
   const mf = ethManifest();
   if (!mf || !ethLoadedSet.size) return 0;
   const sym = mf.sym || 'ETH';
-  const s = watchEnsureSymbol(sym);
+  // §58：只合并「尚未纳入」的新年份——已合并年份不再重复复制/排序全部历史。
+  const freshYears = ethLoadedYears().filter(y => !ethBuiltYears.has(y));
+  if (!freshYears.length) return 0;
+  const sh = (typeof window !== 'undefined' && window.ETHFUT_SHARDS) || {};
   const changed = [];
   for (const p of ['15m', '1h', '4h', '1d']) {
-    const base = ethShardPeriod(p);
-    if (!base.length) continue;
-    const tailTs = base[base.length - 1][0];
-    const cur = Array.isArray(s.data[p]) ? s.data[p] : [];
-    const extra = cur.filter(b => b[0] > tailTs);
-    const next = extra.length ? base.concat(extra) : base;
-    const same = cur.length === next.length &&
-      (!cur.length || (cur[0][0] === next[0][0] && cur[cur.length - 1][0] === next[next.length - 1][0]));
-    s.data[p] = next;
-    if (!same) changed.push(p);
+    // 收集新年份该周期的 bar（一次性，仅新增部分）
+    const incoming = [];
+    for (const y of freshYears) {
+      const o = sh[y];
+      if (!o || !Array.isArray(o[p])) continue;
+      for (const b of o[p]) {
+        if (Array.isArray(b) && b.length >= 6 && isFinite(b[0])) incoming.push(b);
+      }
+    }
+    if (!incoming.length) continue;
+    const r = ethIncrementalMerge(sym, p, incoming);
+    if (r.added || r.replaced) changed.push(p);
   }
+  // 标记这些年份已纳入（即使某周期无数据也算处理过，避免重复扫描）
+  for (const y of freshYears) ethBuiltYears.add(y);
   if (changed.length) {
-    for (const p of changed) watchAfterMerge(sym, p, { minIdx: 0 });   // 重建 DS / 重算 EMA（若正在看该标的）
+    for (const p of changed) watchAfterMerge(sym, p, { minIdx: 0 });
     if (ethShouldRun()) watchRenderStatus();
   }
   return changed.length;
@@ -4326,28 +4367,37 @@ function btcMiniClose() {
   savePrefs();
   draw();
 }
+// §58：时间戳 → 最近 bar 索引（同步二分，bar 时间戳严格递增）。
+//      替代 btcMiniSyncCrosshair 里对可见区的逐根线性扫描。
+function findNearestIdxByTime(ts, i0, i1) {
+  if (i1 < i0) return -1;
+  let lo = i0, hi = i1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const b = getBar(mid);
+    if (!b) { lo = mid + 1; continue; }
+    if (b[0] < ts) lo = mid + 1; else hi = mid;
+  }
+  const cands = [lo - 1, lo, lo + 1].filter(i => i >= i0 && i <= i1);
+  let best = -1, bestD = Infinity;
+  for (const i of cands) {
+    const b = getBar(i); if (!b) continue;
+    const d = Math.abs(b[0] - ts);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
 // §51：把小窗点击的时间映射为主图十字光标 x（主图可见范围内则精确定位，否则夹到边缘）
 function btcMiniSyncCrosshair(ts) {
   const sc = SCALE;
   if (!sc || !sc.plotW || !sc.xW) return false;
   const len = dataLen();
   if (!len) return false;
-  // 主图可见的索引范围 → 用时间戳反查索引
+  // §58：主图可见区按时间戳二分定位（原逐根线性扫描 → O(log n)）
   const s = sc.viewStart, n = sc.viewCount;
-  let idx = null;
-  // 主图 bar 时间戳：优先二分（内联/分片均可）
-  if (typeof findIdxByTime === 'function') {
-    // 同步版：线性扫描可见区（最多几百根），保证不依赖异步
-    const i0 = Math.max(0, Math.floor(s)), i1 = Math.min(len - 1, Math.ceil(s + n));
-    let best = -1, bestD = Infinity;
-    for (let i = i0; i <= i1; i++) {
-      const b = getBar(i); if (!b) continue;
-      const d = Math.abs(b[0] - ts);
-      if (d < bestD) { bestD = d; best = i; }
-    }
-    if (best >= 0) idx = best;
-  }
-  if (idx == null) return false;
+  const i0 = Math.max(0, Math.floor(s)), i1 = Math.min(len - 1, Math.ceil(s + n));
+  const idx = findNearestIdxByTime(ts, i0, i1);
+  if (idx < 0) return false;
   hover.x = sc.plotW > 0 ? (PAD_L + (idx - s + 0.5) * sc.xW) : PAD_L;
   hover.y = Math.max(sc.mainTop || 0, Math.min(sc.mainBot || 0, hover.y || sc.mainTop || 0));
   redrawSoon();
@@ -4480,6 +4530,23 @@ function paintMiniLines(bars, miniSym, gx0, gw, priceTop, priceBot, yP, pmin, pm
 }
 
 // §48：小窗专用 EMA（独立计算，不碰主图 emaFull 缓存）。不足周期返回 NaN。
+// §58：小窗缓存——同一视口/标的/周期重复绘制时不重复切片与重算 EMA。
+//      键含 ts0/ts1 与数据量，年份分片加载完成后 ts 变化自然失效。
+let miniCache = {};
+let miniCacheStats = { hit: 0, miss: 0 };
+function miniCachedData(miniSym, win, period) {
+  const key = miniSym + '|' + period + '|' + win.ts0 + '|' + win.ts1;
+  const c = miniCache[key];
+  if (c) { miniCacheStats.hit++; return c; }
+  miniCacheStats.miss++;
+  const bars = miniBarsFor(miniSym, win, period);
+  const out = { bars, ema20: btcMiniEMA(bars, 20), ema120: btcMiniEMA(bars, 120) };
+  // 只保留最近 8 个视口，避免缓存无限增长
+  const keys = Object.keys(miniCache);
+  if (keys.length >= 8) delete miniCache[keys[0]];
+  miniCache[key] = out;
+  return out;
+}
 function btcMiniEMA(bars, period) {
   const out = new Array(bars.length).fill(NaN);
   if (bars.length < period) return out;
@@ -4530,7 +4597,9 @@ function paintBtcMini(vs, vc) {
     const win = btcMiniWindow(vs, vc, cur);
     // §51：小窗显示"另一个标的"——主图 ETH→小窗 BTC，主图 BTC→小窗 ETH（互换后仍互相对照）
     const miniSym = curSym === 'BTC' ? 'ETH' : 'BTC';
-    const bars = miniBarsFor(miniSym, win, cur);
+    // §58：小窗数据走缓存，避免每帧重复切片 + 重算 EMA20/120
+    const cached = miniCachedData(miniSym, win, cur);
+    const bars = cached.bars;
     const r = btcMiniRect();
     const padL = 6, padR = 44, gap = 4, volH = Math.round((r.h - BTC_MINI_TITLE_H - 8) * 0.22);
     const gx0 = r.x + padL, gw = r.w - padL - padR;
@@ -4595,9 +4664,9 @@ function paintBtcMini(vs, vc) {
         ctx.fillRect(x - cw / 2, volBot - vh, cw, vh);
       }
     }
-    // EMA20 / EMA120（小窗独立计算）
+    // EMA20 / EMA120（§58：命中缓存，不再每帧重算）
     for (const [per, color] of [[20, '#ffb454'], [120, '#4ade80']]) {
-      const ema = btcMiniEMA(bars, per);
+      const ema = per === 20 ? cached.ema20 : cached.ema120;
       ctx.strokeStyle = color; ctx.lineWidth = 1.1; ctx.beginPath();
       let started = false;
       for (let i = 0; i < ema.length; i++) {

@@ -129,6 +129,13 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     getVolMaColors: () => VOL_MA.map(mc => ({ p: mc.p, color: mc.color })),
     setVolMaEnabled: v => { volMaOn = !!v; },
     getVolMaCacheInfo: () => { const o = {}; for (const mc of VOL_MA) o[mc.p] = volMaFullLen[mc.p] || 0; return o; },
+    // §58：性能优化——小窗缓存 + 二分定位 + ETH 增量合并
+    getMiniCacheStats: () => Object.assign({}, miniCacheStats),
+    resetMiniCacheStats: () => { miniCache = {}; miniCacheStats = { hit: 0, miss: 0 }; },
+    miniCachedData: (sym, win, period) => miniCachedData(sym, win, period),
+    findNearestIdxByTime: (ts, i0, i1) => findNearestIdxByTime(ts, i0, i1),
+    ethIncrementalMerge: (sym, period, newBars) => ethIncrementalMerge(sym, period, newBars),
+    resetEthBuilt: () => { ethBuiltYears = new Set(); },
     // §46：BTC 大盘缩略图（画中画）
     btcMiniEnabled: () => btcMiniOn, setBtcMiniEnabled: v => { btcMiniOn = !!v; },
     btcMiniRect: () => btcMiniRect(), btcMiniHit: (mx, my) => btcMiniHit(mx, my),
@@ -3373,6 +3380,48 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     check('§57 draw 调用 paintInvertArrow', /if \(invertAxis\) paintInvertArrow\(\)/.test(src57));
     check('§57 箭头用 globalAlpha 半透明', /globalAlpha\s*=/.test(src57));
     API.setInvertAxis(false);
+  }
+
+  // ============ 58. 性能优化：小窗缓存 + 二分定位 + ETH 增量合并 ============
+  // 用户确认执行优化方案阶段①②。前提：不降低数据精度、不丢柱、不改变画线锚点。
+  {
+    // 58.1 二分定位：结果须与线性扫描一致（边界/命中/未命中）
+    const d58 = DATA['1d'];
+    const lo = Math.max(0, d58.length - 260), hi = d58.length - 1;
+    for (const k of [0, 65, 130, 259]) {
+      const ts = d58[lo + k][0];
+      check('§58 二分定位命中 ts#' + k, API.findNearestIdxByTime(ts, lo, hi) === lo + k,
+        'got=' + API.findNearestIdxByTime(ts, lo, hi) + ' want=' + (lo + k));
+    }
+    const midTs = (d58[lo + 100][0] + d58[lo + 101][0]) / 2;
+    const bSearch = API.findNearestIdxByTime(midTs, lo, hi);
+    let bLinear = lo, bestD = Infinity;
+    for (let i = lo; i <= hi; i++) { const dd = Math.abs(d58[i][0] - midTs); if (dd < bestD) { bestD = dd; bLinear = i; } }
+    check('§58 二分定位最近邻与线性一致', bSearch === bLinear, 'bin=' + bSearch + ' lin=' + bLinear);
+
+    // 58.2 ETH 增量合并：同 key 重复调用不重复插入；新 bar 追加后有序
+    const sym58 = 'PERF58', per58 = '1d';
+    const base58 = [[100, 1, 2, 0, 1, 1], [200, 1, 2, 0, 1, 1], [300, 1, 2, 0, 1, 1]];
+    const r1 = API.ethIncrementalMerge(sym58, per58, base58);
+    const r2 = API.ethIncrementalMerge(sym58, per58, base58.map(b => b.slice()));
+    check('§58 增量合并首次新增 3 根', r1.added === 3, JSON.stringify(r1));
+    check('§58 同批重复合并不重复插入', r2.added === 0 && r2.replaced === 0, JSON.stringify(r2));
+    const r3 = API.ethIncrementalMerge(sym58, per58, [[250, 1, 2, 0, 1, 1], [400, 1, 2, 0, 1, 1]]);
+    check('§58 增量合并补中间洞+新尾柱', r3.added === 2, JSON.stringify(r3));
+    const arr58 = API.getSymbols()[sym58].data[per58];
+    check('§58 合并后数组严格有序', arr58.every((b, i) => i === 0 || arr58[i - 1][0] < b[0]), 'len=' + arr58.length);
+    check('§58 合并后根数正确（无重复）', arr58.length === 5, 'len=' + arr58.length);
+
+    // 58.3 小窗缓存：同一视口重复取数命中，数据变更才 miss
+    API.resetMiniCacheStats();
+    const win58 = { ts0: 17000000, ts1: 17002500 };
+    const c1 = API.miniCachedData('BTC', win58, '1d');
+    const c2 = API.miniCachedData('BTC', win58, '1d');
+    const st58 = API.getMiniCacheStats();
+    check('§58 同视口重复取数命中缓存', c1 === c2 && st58.hit === 1 && st58.miss === 1, JSON.stringify(st58));
+    const c3 = API.miniCachedData('BTC', { ts0: 17003000, ts1: 17005500 }, '1d');
+    check('§58 视口变化触发 miss', c3 !== c1 && API.getMiniCacheStats().miss === 2,
+      JSON.stringify(API.getMiniCacheStats()));
   }
 
   // ============ 汇总 ============
