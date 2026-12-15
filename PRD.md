@@ -3744,3 +3744,94 @@ ETH 页模拟回放实际用了 BTC 数据——属数据口径 bug，留待单�
 
 回归 **676 → 684 PASS / 0 FAIL**（§57 +8）；冒烟 **63 PASS / 0 FAIL**；build check `[OK]`；
 真浏览器 `/tmp/arrow57b.png`（小窗开，箭头在下）、`/tmp/arrow57c.png`（小窗关，箭头在右上）。
+
+---
+
+# §58 性能优化阶段①②（渲染缓存 + ETH 增量合并）
+
+用户：「按照前面分析处理 1 2 吧改动上线」。目标：不降精度、不丢柱、不改画线锚点。
+
+## 58.1 阶段①：渲染优化
+
+### 小窗缓存（miniCachedData）
+- 键 = `miniSym|period|ts0|ts1`；缓存 `{bars, ema20, ema120}`。
+- paintBtcMini 每帧只查缓存，不再重复切片 + 重算两条 EMA（原每帧 O(窗口根数)×2）。
+- LRU 上限 8 个视口，避免缓存无限增长；视口变化自然 miss。
+
+### 光标二分定位（findNearestIdxByTime）
+- 替代 btcMiniSyncCrosshair 对可见区的逐根线性扫描（原 O(可见根数) → O(log n)）。
+- bar 时间戳严格递增，二分后检查 lo-1/lo/lo+1 三个候选，与线性最近邻结果一致。
+
+## 58.2 阶段②：数据增量合并
+
+### ethIncrementalMerge
+- 新批次一次性排序，与已有有序数组做**归并**（O(n+m)），替代原「全量 concat + sort」。
+- 同 ts 覆盖、新 ts 按序插入；**实时尾柱（WS/REST 补的更晚柱）天然保留**（验证：已有 400/500，合入 100/200/300 → 结果 100..500 完整）。
+
+### ethMaterialize 增量版
+- 维护 `ethBuiltYears`，只处理尚未纳入的新年份（新→旧：2026→2019）。
+- 没有新年份时直接 return 0，完全不扫描历史；ethReset 时清空该状态。
+
+## 58.3 实测效果（本地 Node，8 年分片逐年加载）
+
+| 年份 | 优化前单轮 | 优化后 |
+|---|---:|---:|
+| 2026 | 7.9ms | 14.3ms |
+| 2025 | 15.7ms | 20.3ms |
+| 2024 | 20.3ms | 10.5ms |
+| 2023 | 34.0ms | 12.5ms |
+| 2022 | 24.0ms | 6.3ms |
+| 2021 | **60.6ms** | **22.2ms** |
+| 2020 | 48.7ms | 11.2ms |
+| 2019 | 48.2ms | **2.2ms** |
+
+峰值 **60.6ms → 22.2ms（-63%）**；后期不再随历史总量增长而变慢（旧版每年都全量重建）。
+注：Node 单轮本地测量，不含浏览器渲染；前两年优化后略慢是新增年份首轮归并有额外开销。
+
+## 58.4 验收
+
+- 回归 **684 → 696 PASS / 0 FAIL**（§58 +12）；冒烟 63/0；build check `[OK]`
+- 二分命中/最近邻与线性一致、增量合并同批不重复/补洞/有序、缓存命中与失效：全过
+- 真浏览器 ETH 页 8 年分片加载完整、K线/EMA/成交量/小窗全部正常
+- 提交 `e2c9041`；raw + Pages sha256 一致 `f15948db…`，Pages last-modified 06:44 GMT
+
+---
+
+# §59 K 多卡顿优化（视口渲染缓存 + 单遍桶聚合）
+
+用户：「K 多了会卡卡的」。目标：不降精度、不丢柱、不改数据口径。
+
+## 59.1 实测（BTC 页 15m，滚轮缩到全量 ≈25 万根）
+
+| 指标 | K 少(260根) | K 多(全量) 改前 | 改后 |
+|---|---:|---:|---:|
+| mousemove 帧 中位 | 0.7 ms | **9.3 ms** | **1.3 ms** |
+| 同上 p95 | 1.5 ms | 10.0 ms | **1.9 ms** |
+| 缩放 miss 帧 p95 | — | 4.7 ms | 4.4 ms（max 13.7→5.9） |
+| 每帧 fillRect | — | 2068 次 | 2068 次（plan3 待做） |
+
+Chrome trace：Paint 管线仅 6ms，瓶颈在 JS 回调（120 帧共 1202ms）。
+
+## 59.2 根因
+
+draw() 在 xW<1（每根 K 线不足 1px，走桶聚合）时，每帧对可见区做 **3 遍 O(可见根数)** 遍历：
+① 价格极值扫描（`for i=s..e getBar`）② 蜡烛桶聚合（每桶遍历 i0..i1）③ 成交量桶聚合（同）。
+全量下 ≈75 万次 getBar/帧；每帧还 new 3×Float64Array + Uint8Array。
+
+## 59.3 修复（`share/app.js`）
+
+1. **单遍聚合 `buildViewportBuckets(s,e,nVis,Wpx,vs0,len)`**：一次遍历同时产出
+   pmin/pmax/vmax/anyLoaded 与每桶 hi/lo/open/close/vol/got/maxSum。
+   桶边界语义与旧 `bucketOf` 逐字一致（i0=floor(vs0+x*nVis/Wpx)，i1=min(len,floor(vs0+(x+1)nVis/Wpx))）。
+2. **视口缓存 `vpCache`**：键 = DS 引用 + len + viewStart + viewCount + Wpx；
+   命中（移动光标等视口不变帧）直接复用，不再扫描；缩放/平移/换周期/切标的/改数据 → miss 重建。
+   蜡烛与成交量绘制直接读缓存数组（O(Wpx)），不再逐桶 getBar。
+3. **失效点**：`makeChunkedDS.loadChunk`（分片异步加载）、`watchDeriveDaily`/`liveDeriveDaily`（日线原地改）、
+   `watchPutSymbol`、`ethIncrementalMerge`（§58 合并）；DS 重建（setView/watchAfterMerge/liveAfterMerge）由 DS 引用比对自动失效。
+
+## 59.4 验收
+
+- 回归 **696 → 707 PASS / 0 FAIL**（§59 +11）；冒烟 63/0；build check `[OK]`
+- 单遍结果与暴力逐根扫描逐桶一致（pmin/pmax/vmax/maxSum/hi/lo/vol/桶数）
+- 同视口重复 draw 命中缓存（hit 增长、对象复用）；平移 miss 重建；数据合并后 miss 重建；K 少不用桶缓存
+- 真浏览器：全量 15m mousemove 中位 9.3→1.3ms；截图 K线/EMA/成交量/刻度正常

@@ -133,6 +133,11 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     getMiniCacheStats: () => Object.assign({}, miniCacheStats),
     resetMiniCacheStats: () => { miniCache = {}; miniCacheStats = { hit: 0, miss: 0 }; },
     miniCachedData: (sym, win, period) => miniCachedData(sym, win, period),
+    // §59：视口渲染缓存 + 单遍桶聚合（K 多优化）
+    getVpCache: () => vpCache,
+    resetVpCache: () => { vpCache = null; vpStats = { hit: 0, miss: 0 }; },
+    getVpStats: () => Object.assign({}, vpStats),
+    buildViewportBuckets: (s, e, nVis, Wpx, vs0, len) => buildViewportBuckets(s, e, nVis, Wpx, vs0, len),
     findNearestIdxByTime: (ts, i0, i1) => findNearestIdxByTime(ts, i0, i1),
     ethIncrementalMerge: (sym, period, newBars) => ethIncrementalMerge(sym, period, newBars),
     resetEthBuilt: () => { ethBuiltYears = new Set(); },
@@ -3422,6 +3427,88 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const c3 = API.miniCachedData('BTC', { ts0: 17003000, ts1: 17005500 }, '1d');
     check('§58 视口变化触发 miss', c3 !== c1 && API.getMiniCacheStats().miss === 2,
       JSON.stringify(API.getMiniCacheStats()));
+  }
+
+  // ============ 59. 视口渲染缓存 + 单遍聚合（K 多不卡）============
+  // 用户：「K 多了会卡卡的」。实测全量 15m（≈25 万根）mousemove 帧中位 9.3ms vs K 少 0.7ms。
+  // 根因：draw 每帧对可见区 3 遍 O(可见根数) 遍历（价格扫描/蜡烛桶聚合/成交量桶聚合）。
+  // 修法：① 视口缓存（视口不变直接复用） ② 三遍合并成一遍。
+  {
+    await API.setView(null, '1d');
+    API.setLogScale(false); API.setInvertAxis(false);
+    API.resetVpCache();
+    // 59.1 K 多（xW<1，可见根数 > 画布像素宽）→ draw 建立视口缓存
+    API.setViewRange(0, 2000);
+    API.draw();
+    const vp59 = API.getVpCache();
+    const plotW59 = Math.round(API.getScale().plotW);
+    check('§59 K 多时 draw 生成视口缓存', !!vp59 && !!vp59.got && vp59.got.length === plotW59,
+      vp59 ? 'wpx=' + vp59.got.length + ' plotW=' + plotW59 : 'null');
+
+    // 59.2 单遍聚合结果须与逐根暴力扫描完全一致（价格极值 / 最大桶和 / 逐桶 OHLC / 有数据桶数）
+    const sym59 = API.getSymbols().BTC, cur59 = API.getCur(), arr59 = sym59.data[cur59];
+    const s59 = Math.floor(API.getViewStart()), e59 = Math.min(arr59.length, s59 + API.getViewCount());
+    const vs59 = API.getViewStart(), nVis59 = e59 - s59, len59 = arr59.length;
+    let bpMin = Infinity, bpMax = -Infinity, bvMax = 0, bMaxSum = 0, bGot = 0;
+    const bucketInfo = [];
+    for (let x = 0; x < plotW59; x++) {
+      const i0 = Math.floor(vs59 + x * nVis59 / plotW59);
+      const i1 = Math.min(len59, Math.floor(vs59 + (x + 1) * nVis59 / plotW59));
+      let mh = -Infinity, ml = Infinity, sm = 0, g = false;
+      for (let i = i0; i < i1; i++) {
+        const r = arr59[i]; if (!r) continue;
+        g = true;
+        const h = +r[2], l = +r[3], v = +r[5];
+        if (h > mh) mh = h; if (l < ml) ml = l; sm += v;
+        if (h > bpMax) bpMax = h; if (l < bpMin) bpMin = l; if (v > bvMax) bvMax = v;
+      }
+      if (!g) continue;
+      bGot++;
+      if (sm > bMaxSum) bMaxSum = sm;
+      bucketInfo.push([x, mh, ml, sm]);
+    }
+    check('§59 单遍扫描 pmin/pmax/vmax 与暴力一致',
+      Math.abs(vp59.pmin - bpMin) < 1e-9 && Math.abs(vp59.pmax - bpMax) < 1e-9 && Math.abs(vp59.vmax - bvMax) < 1e-9,
+      [vp59.pmin, vp59.pmax, vp59.vmax, bpMin, bpMax, bvMax].join(','));
+    check('§59 最大桶和 maxSum 与暴力一致', Math.abs(vp59.maxSum - bMaxSum) < 1e-9, vp59.maxSum + ' vs ' + bMaxSum);
+    let bad59 = 0;
+    for (const [x, mh, ml, sm] of bucketInfo) {
+      if (vp59.hi[x] !== mh || vp59.lo[x] !== ml || vp59.vol[x] !== sm) bad59++;
+    }
+    check('§59 每桶 hi/lo/vol 与暴力逐桶一致', bad59 === 0, 'bad=' + bad59);
+    let gotSum = 0; for (let i = 0; i < vp59.got.length; i++) gotSum += vp59.got[i];
+    check('§59 有数据的桶数一致', gotSum === bGot, gotSum + ' vs ' + bGot);
+
+    // 59.3 同视口再次 draw → 命中缓存（hit 增加、复用同一对象）
+    const st1 = API.getVpStats();
+    API.draw();
+    const st2 = API.getVpStats();
+    check('§59 同视口重复 draw 命中缓存', st2.hit > st1.hit && API.getVpCache() === vp59, JSON.stringify(st2));
+
+    // 59.4 视口平移 → 失效重建
+    API.setViewRange(10, 2000);
+    API.draw();
+    const vpB = API.getVpCache();
+    check('§59 视口变化 → 失效重建', vpB !== vp59 && API.getVpStats().miss > st2.miss,
+      JSON.stringify(API.getVpStats()));
+
+    // 59.5 数据合并（DS 重建）→ 缓存失效重建
+    const t59 = arr59[arr59.length - 1].slice(0, 6);
+    const be59 = API.getVpStats();
+    API.watchMergeInto('BTC', cur59, [t59]);
+    API.draw();
+    check('§59 数据合并后视口缓存失效重建', API.getVpStats().miss > be59.miss, JSON.stringify(API.getVpStats()));
+
+    // 59.6 K 少（xW>=1）不走桶缓存
+    API.resetVpCache();
+    API.setViewRange(0, 100);
+    API.draw();
+    check('§59 K 少时不用桶缓存', API.getVpCache() === null);
+
+    // 59.7 静态守卫：draw 里 hit/miss 分支 + 桶绘制直接读缓存数组
+    const src59 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§59 draw 有缓存 hit/miss', /vpStats\.hit\+\+/.test(src59) && /vpStats\.miss\+\+/.test(src59));
+    check('§59 桶绘制用缓存（vp.got/vp.vol）', /vp\.got\[x\]/.test(src59) && /vp\.vol/.test(src59));
   }
 
   // ============ 汇总 ============

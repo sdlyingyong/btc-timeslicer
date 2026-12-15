@@ -217,6 +217,11 @@ function focusInit() {
 
 // 数据源（内联 或 分块懒加载）
 let DS = null;
+// §59：视口渲染缓存——K 多到每根不足 1px（xW<1，走像素桶聚合）时，
+//      缓存「价格极值 + 每像素桶 OHLC/量」。视口与数据未变（如移动光标）直接复用，
+//      不再对可见区做多遍 getBar 扫描；缩放/平移/数据变化时失效重建。
+let vpCache = null;
+let vpStats = { hit: 0, miss: 0 };
 let drawScheduled = false;
 let volFrac = 0.22;   // 成交量副图占图表高度比例（可拖动调节）
 let goToOpen = false;   // 日期跳转对话框打开标志（打开时屏蔽其它快捷键）
@@ -887,7 +892,7 @@ function makeChunkedDS(meta) {
   function loadChunk(ci) {
     if (cache.has(ci) || ci < 0 || ci >= meta.chunks) return Promise.resolve();
     if (chunkP.has(ci)) return chunkP.get(ci);
-    const p = fetchChunk(meta, ci).then(arr => { cache.set(ci, arr); loading.delete(ci); chunkP.delete(ci); redrawSoon(); })
+    const p = fetchChunk(meta, ci).then(arr => { cache.set(ci, arr); vpCache = null; loading.delete(ci); chunkP.delete(ci); redrawSoon(); })
       .catch(() => { loading.delete(ci); chunkP.delete(ci); });
     loading.add(ci); chunkP.set(ci, p);
     return p;
@@ -1418,6 +1423,39 @@ function resize() {
 
 let SCALE = { pmin: 0, pmax: 1, mainTop: 0, mainBot: 1, plotW: 1, xW: 1, viewStart: 0, yP: p => 0, pY: () => 0 };
 
+// §59：单遍扫描（可见区按像素桶聚合）——把原来「价格区间扫描 + 蜡烛桶聚合 + 成交量桶聚合」
+//      三遍 O(可见根数) 遍历合并成一遍，同时得到 pmin/pmax/vmax 与每桶 OHLC/量/和/最大桶和。
+//      桶边界与旧实现逐字一致（bucketOf 语义）：i0 = floor(vs0 + x*nVis/Wpx)，i1 = min(len, floor(vs0+(x+1)*nVis/Wpx))。
+function buildViewportBuckets(s, e, nVis, Wpx, vs0, len) {
+  const hi = new Float64Array(Wpx), lo = new Float64Array(Wpx);
+  const op = new Float64Array(Wpx), cl = new Float64Array(Wpx);
+  const vol = new Float64Array(Wpx), got = new Uint8Array(Wpx);
+  let pmin = Infinity, pmax = -Infinity, vmax = 0, maxSum = 0, anyLoaded = false;
+  for (let x = 0; x < Wpx; x++) {
+    const i0 = Math.floor(vs0 + x * nVis / Wpx);
+    const i1 = Math.min(len, Math.floor(vs0 + (x + 1) * nVis / Wpx));
+    if (i1 <= i0) continue;
+    let mh = -Infinity, ml = Infinity, o = NaN, c = NaN, sum = 0, g = false;
+    for (let i = i0; i < i1; i++) {
+      const r = getBar(i);
+      if (!r) continue;
+      g = true; anyLoaded = true;
+      const h = +r[2], l = +r[3], v = +r[5];
+      if (h > mh) mh = h;
+      if (l < ml) ml = l;
+      if (i === i0) o = +r[1];
+      c = +r[4];
+      sum += v;
+      if (h > pmax) pmax = h;
+      if (l < pmin) pmin = l;
+      if (v > vmax) vmax = v;
+    }
+    if (!g) continue;
+    hi[x] = mh; lo[x] = ml; op[x] = o; cl[x] = c; vol[x] = sum; got[x] = 1;
+    if (sum > maxSum) maxSum = sum;
+  }
+  return { pmin, pmax, vmax, anyLoaded, maxSum, hi, lo, op, cl, vol, got };
+}
 function draw() {
   if (!DS) return;
   const len = DS.len;
@@ -1441,14 +1479,42 @@ function draw() {
   // 触发所需分块加载（可见区 + 左侧 EMA 上下文）
   DS.ensure(Math.max(0, s - 200), e);
 
+  // §16：桶边界用连续 viewStart（而非整数 s），平移时桶窗口随 viewStart 连续滑动，
+  //      消除缩小后平移时成交量/蜡烛"冻住→整批跳"的离散跳变（zoom-out 每拖 1px 偏移数十~上百根）
+  const nVis = e - s;
+  const Wpx = Math.max(1, Math.round(plotW));
+  const vs0 = viewStart;
+  const bucketOf = (x) => {
+    const i0 = Math.floor(vs0 + x * nVis / Wpx);   // §18：负值由 getBar 跳过 → 左侧自然留空
+    const i1 = Math.min(len, Math.floor(vs0 + (x + 1) * nVis / Wpx));
+    return { i0, i1 };
+  };
+
   // 先算价格区间
+  // §59：xW<1（K 多到每根不足 1px）走「单遍桶聚合 + 视口缓存」：
+  //      视口(周期/标的/数据/视图)未变 → 直接复用缓存（O(Wpx)）；变了才重建。
   let pmin = Infinity, pmax = -Infinity, vmax = 0, anyLoaded = false;
-  for (let i = s; i < e; i++) {
-    const r = getBar(i);
-    if (!r) continue;
-    anyLoaded = true;
-    const hi = +r[2], lo = +r[3], v = +r[5];
-    if (hi > pmax) pmax = hi; if (lo < pmin) pmin = lo; if (v > vmax) vmax = v;
+  let vp = null;
+  const bucketMode = nVis > 0 && plotW / nVis < 1;
+  if (bucketMode) {
+    if (vpCache && vpCache.ds === DS && vpCache.len === len && vpCache.vs === viewStart &&
+        vpCache.vc === viewCount && vpCache.wpx === Wpx) {
+      vp = vpCache; vpStats.hit++;
+    } else {
+      vpStats.miss++;
+      vp = buildViewportBuckets(s, e, nVis, Wpx, vs0, len);
+      vp.ds = DS; vp.len = len; vp.vs = viewStart; vp.vc = viewCount; vp.wpx = Wpx;
+      vpCache = vp;
+    }
+    pmin = vp.pmin; pmax = vp.pmax; vmax = vp.vmax; anyLoaded = vp.anyLoaded;
+  } else {
+    for (let i = s; i < e; i++) {
+      const r = getBar(i);
+      if (!r) continue;
+      anyLoaded = true;
+      const hi = +r[2], lo = +r[3], v = +r[5];
+      if (hi > pmax) pmax = hi; if (lo < pmin) pmin = lo; if (v > vmax) vmax = v;
+    }
   }
   setLoading(DS.chunked && !anyLoaded ? '加载数据中…' : '');
   if (!anyLoaded) {
@@ -1546,16 +1612,6 @@ function draw() {
   }
 
   // 蜡烛 + 影线（大缩放 xW<1 时按像素桶聚合，避免逐根 canvas 调用）
-  const nVis = e - s;
-  const Wpx = Math.max(1, Math.round(plotW));
-  // §16：桶边界改用连续 viewStart（而非整数 s），平移时桶窗口随 viewStart 连续滑动，
-  //      消除缩小后平移时成交量/蜡烛"冻住→整批跳"的离散跳变（zoom-out 每拖 1px 偏移数十~上百根）
-  const vs0 = viewStart;
-  const bucketOf = (x) => {
-    const i0 = Math.floor(vs0 + x * nVis / Wpx);   // §18：去 Math.max(0,…)，负值由 getBar 跳过 → 左侧自然留空
-    const i1 = Math.min(len, Math.floor(vs0 + (x + 1) * nVis / Wpx));
-    return { i0, i1 };
-  };
   if (xW >= 1) {
     for (let i = s; i < e; i++) {
       const r = getBar(i);
@@ -1571,25 +1627,14 @@ function draw() {
       else ctx.fillRect(x - 0.5, top, 1, bh);
     }
   } else {
+    // §59：直接画单遍聚合缓存（vp），不再逐桶 getBar —— O(Wpx)
     for (let x = 0; x < Wpx; x++) {
-      const { i0, i1 } = bucketOf(x);
-      if (i1 <= i0) continue;
-      let maxHi = -Infinity, minLo = Infinity, o = NaN, c = NaN, got = false;
-      for (let i = i0; i < i1; i++) {
-        const r = getBar(i);
-        if (!r) continue;
-        got = true;
-        const h = +r[2], l = +r[3];
-        if (h > maxHi) maxHi = h;
-        if (l < minLo) minLo = l;
-        if (i === i0) o = +r[1];
-        c = +r[4];
-      }
-      if (!got) continue;
+      if (!vp.got[x]) continue;
+      const o = vp.op[x], c = vp.cl[x];
       const up = c >= o;
       ctx.strokeStyle = ctx.fillStyle = up ? '#ef4d4d' : '#2fbf71';
       const px = PAD_L + x + 0.5;
-      ctx.beginPath(); ctx.moveTo(px, yP(maxHi)); ctx.lineTo(px, yP(minLo)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px, yP(vp.hi[x])); ctx.lineTo(px, yP(vp.lo[x])); ctx.stroke();
       const yo = yP(o), yc = yP(c);
       const top = Math.min(yo, yc), bh = Math.max(1, Math.abs(yc - yo));
       ctx.fillRect(px - 0.5, top, 1, bh);
@@ -1652,24 +1697,9 @@ function draw() {
     //   数据口径统一之后，取「实际绘制量最大值」即为正确且最稳的选法。
     let targetNorm = vmax;
     if (xW < 1) {
-      sums = new Float64Array(Wpx); os = new Float64Array(Wpx); cs = new Float64Array(Wpx); gotB = new Uint8Array(Wpx);
-      let maxSum = 0;
-      for (let x = 0; x < Wpx; x++) {
-        const { i0, i1 } = bucketOf(x);
-        if (i1 <= i0) continue;
-        let sum = 0, o = NaN, c = NaN, got = false;
-        for (let i = i0; i < i1; i++) {
-          const r = getBar(i);
-          if (!r) continue;
-          got = true; sum += +r[5];
-          if (i === i0) o = +r[1];
-          c = +r[4];
-        }
-        if (!got) continue;
-        sums[x] = sum; os[x] = o; cs[x] = c; gotB[x] = 1;
-        if (sum > maxSum) maxSum = sum;
-      }
-      targetNorm = maxSum > 0 ? maxSum : vmax;   // 兜底：桶全空时退回 vmax
+      // §59：复用单遍聚合缓存的桶量能和与开收（不再第二次遍历可见区）
+      sums = vp.vol; os = vp.op; cs = vp.cl; gotB = vp.got;
+      targetNorm = vp.maxSum > 0 ? vp.maxSum : vmax;   // 兜底：桶全空时退回 vmax
     }
     // §43：撤销 §42 的 15m/1h P99.5 截顶 —— 用户看过 OKX 后选择「完全照搬 OKX」：
     //   OKX/TradingView 成交量是线性真实比例（视口最大量为基准，爆量柱就该顶满），
@@ -3179,7 +3209,7 @@ function liveDeriveDaily(days, sym) {
       d1[i] = bar; changed++;
     }
   }
-  if (changed) d1.sort((a, b) => a[0] - b[0]);
+  if (changed) { d1.sort((a, b) => a[0] - b[0]); vpCache = null; }   // §59：日线原地改动 → 视口缓存失效
   return changed;
 }
 
@@ -3456,6 +3486,7 @@ function watchPutSymbol(sym, period, bars) {
     .map(b => b.slice(0, 6))
     .sort((a, b) => a[0] - b[0]);
   s.data[period] = arr;
+  vpCache = null;   // §59：数据整体替换 → 视口缓存失效
   return { added: arr.length, replaced: 0, minIdx: 0, total: arr.length };
 }
 
@@ -3516,7 +3547,7 @@ function watchDeriveDaily(sym) {
       d1[i] = bar; changed++;
     }
   }
-  if (changed) d1.sort((a, b) => a[0] - b[0]);
+  if (changed) { d1.sort((a, b) => a[0] - b[0]); vpCache = null; }   // §59：日线原地改动 → 视口缓存失效
   return changed;
 }
 
@@ -4107,6 +4138,7 @@ function ethIncrementalMerge(sym, period, newBars) {
     out.push(take);
   }
   s.data[period] = out;
+  if (res.added || res.replaced) vpCache = null;   // §59：历史数据改动 → 视口缓存失效
   return res;
 }
 // 把已加载分片装进 SYMBOLS —— **底座是分片，但保留比片末端更新的 REST/WS 柱子**。
