@@ -247,8 +247,11 @@ let logScale = false;
 // §55：反向看图（多空对调）——价格轴上下翻转，把下跌形态显示成上涨形态。
 //        只翻转价格轴映射（K线/EMA/刻度/画线/光标自动跟随），成交量柱方向不变。
 let invertAxis = false;
-// §56：小窗显示开关——声明提前（loadPrefs 在文件前段调用，避免 TDZ）
-let btcMiniOn = true;
+// §61：小窗默认不显示（用户要清爽侧栏，需要时按钮唤出）——声明提前避免 TDZ
+const BTN_MINI_DEFAULT_ON = false;
+let btcMiniOn = BTN_MINI_DEFAULT_ON;
+let btcMiniShrunk = false;       // §61：标题栏缩小/展开状态
+let btcMiniRestoreSize = null;   // §61：缩小前尺寸，展开时还原
 // 视图偏好持久化（localStorage，跨会话记住习惯）
 const PREFS_KEY = STORAGE_NS + 'kline_view_prefs_v1';
 const PREFS = ['ema20', 'ema120', 'logscale', 'keepTime', 'invertaxis', 'minichart'];
@@ -263,9 +266,8 @@ function loadPrefs() {
     }
     if (typeof p.volFrac === 'number') volFrac = Math.max(0.06, Math.min(0.6, p.volFrac));
     invertAxis = !!(document.getElementById('invertaxis') && document.getElementById('invertaxis').checked);
-    // §56：小窗开关——checkbox 缺省 checked，但持久化里显式 false 时要关掉
-    const miniCb = document.getElementById('minichart');
-    btcMiniOn = !(miniCb && typeof p.minichart === 'boolean' && p.minichart === false);
+    // §61：小窗默认关，只有持久化里显式 true 才打开
+    btcMiniOn = !!(typeof p.minichart === 'boolean' && p.minichart);
   } catch (e) {}
 }
 function savePrefs() {
@@ -2378,6 +2380,8 @@ canvas.addEventListener('mousedown', e => {
   if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(mx, my)) {
     if (btcMiniCloseHit(mx, my)) {
       btcMiniClose();                      // §56：点 × 关闭小窗
+    } else if (btcMiniShrinkHit(mx, my)) {
+      btcMiniToggleShrink();               // §61：点缩小/展开按钮
     } else if (btcMiniSwapHit(mx, my)) {
       // §51：点标题栏互换图标 → 主图/小窗互换（BTC↔ETH），同周期同时间窗
       switchSymbolWithWindow(curSym === 'BTC' ? 'ETH' : 'BTC');
@@ -2526,7 +2530,7 @@ canvas.addEventListener('mousemove', e => {
 
   // §51：光标在小窗内 → 主图十字光标联动到同一时间（不滚动视图）
   if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(hover.x, hover.y)) {
-    canvas.style.cursor = (btcMiniSwapHit(hover.x, hover.y) || btcMiniCloseHit(hover.x, hover.y)) ? 'pointer' :
+    canvas.style.cursor = (btcMiniSwapHit(hover.x, hover.y) || btcMiniCloseHit(hover.x, hover.y) || btcMiniShrinkHit(hover.x, hover.y)) ? 'pointer' :
                           btcMiniResizeHit(hover.x, hover.y) ? 'nwse-resize' :
                           btcMiniTitleHit(hover.x, hover.y) ? 'move' : 'crosshair';
     if (!btcMiniTitleHit(hover.x, hover.y) && !btcMiniResizeHit(hover.x, hover.y)) {
@@ -4423,6 +4427,26 @@ function btcMiniSwapHit(mx, my) {
   return mx >= cx - 10 && mx <= cx + 10 && my >= cy - 9 && my <= cy + 9;
 }
 // §56：标题栏 × 关闭图标命中区（在 ⇄ 右侧）
+// §61：标题栏「缩小/展开」按钮命中区（⇄ 左二，r.w-90）
+function btcMiniShrinkHit(mx, my) {
+  const r = btcMiniRect();
+  const cx = r.x + r.w - 90, cy = r.y + BTC_MINI_TITLE_H / 2;
+  return mx >= cx - 11 && mx <= cx + 11 && my >= cy - 9 && my <= cy + 9;
+}
+// §61：缩小 = 记住当前尺寸并设为最小；展开 = 还原。状态不持久化（每次打开按当前尺寸）
+function btcMiniToggleShrink() {
+  if (!btcMiniShrunk) {
+    const r = btcMiniRect();
+    btcMiniRestoreSize = { w: r.w, h: r.h };
+    btcMiniPos = Object.assign({}, btcMiniPos || {}, { x: r.x, y: r.y, w: BTC_MINI_MIN_W, h: BTC_MINI_MIN_H });
+    btcMiniShrunk = true;
+  } else {
+    if (btcMiniRestoreSize) btcMiniPos = Object.assign({}, btcMiniPos || {}, btcMiniRestoreSize);
+    btcMiniRestoreSize = null;
+    btcMiniShrunk = false;
+  }
+  savePrefs(); draw();
+}
 function btcMiniCloseHit(mx, my) {
   const r = btcMiniRect();
   const cx = r.x + r.w - 34, cy = r.y + BTC_MINI_TITLE_H / 2;
@@ -4691,8 +4715,9 @@ function paintBtcMini(vs, vc) {
     ctx.font = '11px "SFMono-Regular", Consolas, monospace';
     ctx.textAlign = 'left'; ctx.fillStyle = '#cdd3e0';
     ctx.fillText(miniSym + (miniSym === 'BTC' ? ' · 大盘' : ' · 标的'), r.x + padL, r.y + 13);
-    // §51：互换图标 ⇄（点此把小窗放大为主图）；§56：× 关闭小窗
+    // §51：互换 ⇄；§56：× 关闭；§61：缩小/展开按钮（btnMiniShrink）
     ctx.textAlign = 'center'; ctx.font = '13px system-ui, sans-serif';
+    ctx.fillStyle = '#9fb4d8'; ctx.fillText(btcMiniShrunk ? '▣' : '▢', r.x + r.w - 90, r.y + 14);
     ctx.fillStyle = '#7ec8ff'; ctx.fillText('⇄', r.x + r.w - 62, r.y + 14);
     ctx.fillStyle = '#ff8a8a'; ctx.fillText('×', r.x + r.w - 34, r.y + 14);
     ctx.font = '11px "SFMono-Regular", Consolas, monospace';

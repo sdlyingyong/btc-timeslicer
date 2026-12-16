@@ -133,6 +133,11 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     getMiniCacheStats: () => Object.assign({}, miniCacheStats),
     resetMiniCacheStats: () => { miniCache = {}; miniCacheStats = { hit: 0, miss: 0 }; },
     miniCachedData: (sym, win, period) => miniCachedData(sym, win, period),
+    // §61：小窗默认隐藏 + 标题栏缩小/展开
+    btcMiniToggleShrink: () => btcMiniToggleShrink(),
+    isBtcMiniShrunk: () => !!btcMiniShrunk,
+    btcMiniShrinkHit: (mx, my) => btcMiniShrinkHit(mx, my),
+    getBtcMiniDefaultOn: () => BTN_MINI_DEFAULT_ON,
     // §60：侧栏分组折叠
     getFoldKey: () => FOLD_KEY,
     isGroupFolded: k => isGroupFolded(k),
@@ -3042,8 +3047,9 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     check('§46 命中检测：窗内为 true', rect && API.btcMiniHit(rect.x + rect.w / 2, rect.y + rect.h / 2) === true);
     check('§46 命中检测：窗外为 false', rect && API.btcMiniHit(rect.x - 20, rect.y - 20) === false);
 
-    // 46.3 开关默认开；只 ETH 页显示（本回归是 review 实例，isEthPage 应为 false）
-    check('§46 BTC 缩略图默认开启', API.btcMiniEnabled() === true);
+    // 46.3 开关默认关（§61 改）；只 ETH 页显示（本回归是 review 实例，isEthPage 应为 false）
+    check('§46 BTC 缩略图默认关闭（§61 改）', API.btcMiniEnabled() === false);
+    API.setBtcMiniEnabled(true);
     check('§46 review 实例不显示（只 ETH 复盘页显示）', API.getIsEthPage() === false);
     API.setBtcMiniEnabled(false);
     check('§46 开关可关闭', API.btcMiniEnabled() === false);
@@ -3545,6 +3551,32 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     check('§60 拖拽排序仍保留', /initSort\(\)/.test(s60));
     check('§60 重置刷新清折叠状态', /removeItem\(FOLD_KEY\)/.test(s60));
     API.resetFoldState();
+  }
+
+  // ============ 61. 小窗默认隐藏 + 标题栏缩小/展开 ============
+  // 用户：「小窗默认不显示，按钮唤出；标题栏加缩小/展开按钮」。
+  {
+    check('§61 小窗默认关闭', API.getBtcMiniDefaultOn() === false);
+    // 标题栏缩小按钮命中区（⇄ 左、× 左二）—— 放在 r.w-90
+    API.setBtcMiniEnabled(true);
+    API.setBtcMiniPos({ x: 600, y: 60, w: 420, h: 300 });   // 先放大，才能验证缩小
+    const r61 = API.btcMiniRect();
+    check('§61 缩小按钮命中', API.btcMiniShrinkHit(r61.x + r61.w - 90, r61.y + 10) === true);
+    check('§61 互换位置不误触缩小', API.btcMiniShrinkHit(r61.x + r61.w - 62, r61.y + 10) === false);
+    const sz0 = API.btcMiniRect();
+    API.btcMiniToggleShrink();
+    check('§61 点缩小进入紧凑态', API.isBtcMiniShrunk() === true);
+    const sz1 = API.btcMiniRect();
+    check('§61 紧凑态高度变小', sz1.h < sz0.h, sz0.h + ' → ' + sz1.h);
+    API.btcMiniToggleShrink();
+    check('§61 再点恢复原尺寸', API.isBtcMiniShrunk() === false &&
+      API.btcMiniRect().h === sz0.h, JSON.stringify(API.btcMiniRect()));
+    API.setBtcMiniEnabled(false);
+    // 静态守卫
+    const s61 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    const h61 = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    check('§61 HTML 小窗默认不勾选', !/id="minichart"[^>]*checked/.test(h61));
+    check('§61 标题栏绘制缩小按钮', /btcMiniShrinkHit/.test(s61) && /btnMiniShrink/.test(s61));
   }
 
   // ============ 汇总 ============
