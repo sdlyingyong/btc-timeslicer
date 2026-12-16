@@ -3835,3 +3835,27 @@ draw() 在 xW<1（每根 K 线不足 1px，走桶聚合）时，每帧对可见�
 - 单遍结果与暴力逐根扫描逐桶一致（pmin/pmax/vmax/maxSum/hi/lo/vol/桶数）
 - 同视口重复 draw 命中缓存（hit 增长、对象复用）；平移 miss 重建；数据合并后 miss 重建；K 少不用桶缓存
 - 真浏览器：全量 15m mousemove 中位 9.3→1.3ms；截图 K线/EMA/成交量/刻度正常
+
+---
+
+# §60 侧栏分组折叠 + §61 小窗默认隐藏/缩小
+
+## §60 分组折叠
+- 用户：「不用的模块点标题栏折叠，再点展开，状态记住；EMA等常用的不需要关闭按钮」。
+- `FOLD_KEY`（STORAGE_NS 隔离）+ `groupFolded` Set；点 `.group-label` → `toggleGroupFold`，class `.folded` 隐藏除标题外的子元素，标题前 ▾/▸。
+- 与 §27 拖拽排序共存：小抖动(<5px)=点击折叠，真拖动=排序且 szSwallow 吞掉 click；初始化调用 loadFoldState 恢复；重置刷新清折叠。
+
+## §61 小窗
+- 默认关（BTN_MINI_DEFAULT_ON=false），侧栏"视图→小窗"复选框默认不勾选，勾上才出现；loadPrefs 仅显式 true 才开。
+- 标题栏加缩小/展开按钮（▢/▣，r.w-90），点一下切到最小尺寸（240×180），再点还原（btcMiniRestoreSize）。
+- mousedown 优先级：×关闭 > 缩小/展开 > ⇄互换 > 拖角缩放 > 标题拖动。
+
+## 验收
+- 回归 **696 → 725 PASS / 0 FAIL**（§60 +10、§61 +8，§46 默认语义更新）；冒烟 63/0；build check OK
+- 真浏览器：小窗默认不勾选、唤出生效、折叠生效、标题栏三图标齐全
+- 提交 `1636e42`（折叠）、`645145e`（小窗）
+
+## 入口精简（博客仓库 sdlyingyong.github.io）
+- 用户：「一个路口够了吧，不需要多个入口」。确认：留「看盘+复盘」两入口。
+- 导航 + 首页删 ETH 复盘入口卡片；看盘卡片说明改为"可切换 BTC/ETH"。ETH 复盘页保留可直达（/btc-timeslicer/eth/），仅从导航移除。
+- 复盘页切 ETH 待后续（需让 §33 分片在 review 实例加载）。博客提交 `b02322e`。
