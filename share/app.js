@@ -2919,6 +2919,35 @@ const SORT_KEY = STORAGE_NS + 'kline_toolbar_order_v1';
 let sortDefaults = null;      // 首次加载时的原始顺序，供「重置刷新」还原
 let szDrag = null, szSwallow = false;
 
+// §60：侧栏分组折叠——点标题栏收起/展开，只留一行标题；状态按实例记忆（localStorage 前缀隔离）。
+//      拖拽排序仍走同一标题栏（§27）：小抖动(<5px)算点击→折叠，真拖动→排序并吞掉 click。
+const FOLD_KEY = STORAGE_NS + 'kline_group_fold_v1';
+let groupFolded = new Set();
+function isGroupFolded(k) { return groupFolded.has(k); }
+function saveFoldState() {
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(Array.from(groupFolded))); } catch (e) {}
+}
+function applyFoldState() {
+  const root = toolbarRoot();
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('.group').forEach(g => {
+    const k = g.dataset && g.dataset.key;
+    if (k) g.classList.toggle('folded', groupFolded.has(k));
+  });
+}
+function toggleGroupFold(k) {
+  if (!k) return;
+  if (groupFolded.has(k)) groupFolded.delete(k); else groupFolded.add(k);
+  saveFoldState(); applyFoldState();
+}
+function loadFoldState() {
+  try {
+    const a = JSON.parse(localStorage.getItem(FOLD_KEY) || '[]');
+    groupFolded = new Set(Array.isArray(a) ? a : []);
+  } catch (e) { groupFolded = new Set(); }
+  applyFoldState();
+}
+
 function toolbarRoot() { return document.getElementById('toolbar'); }
 function szKey(el) {
   if (!el || !el.dataset) return null;
@@ -3027,9 +3056,15 @@ function initSort() {
   if (root.querySelectorAll) root.querySelectorAll('.group-label').forEach(l => {
     const g = l.parentElement;
     l.title = (g && g.classList.contains('tools'))
-      ? '按住拖动：上下移动「画线工具」模块；按住下面任一工具可调整工具顺序'
-      : '按住拖动：上下移动这个模块';
+      ? '点一下折叠/展开；按住拖动：上下移动「画线工具」模块；按住下面任一工具可调整工具顺序'
+      : '点一下折叠/展开；按住拖动：上下移动这个模块';
+    // §60：单击折叠/展开（拖拽后 szSwallow 会吞掉这次 click，不会误折叠）
+    l.addEventListener('click', () => {
+      const key = (g && g.dataset && g.dataset.key) || null;
+      if (key) toggleGroupFold(key);
+    });
   });
+  loadFoldState();   // §60：启动时恢复折叠状态
   window.addEventListener('click', e => {
     if (szSwallow) { szSwallow = false; e.stopPropagation(); e.preventDefault(); }
   }, true);
@@ -3059,6 +3094,8 @@ initSort();
 document.getElementById('resetSession').addEventListener('click', () => {
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
   szResetSort();   // §27 连同工具条排序一起还原默认
+  try { localStorage.removeItem(FOLD_KEY); } catch (e) {}   // §60 折叠状态一并还原
+  groupFolded = new Set(); applyFoldState();
   linesStore = {}; viewStore = {}; lines = []; selectedLine = null; drawingTrend = null; drawingMeasure = null; drawingChannel = null; drawingHChannel = null;
   RESTORE = null;
   const len = dataLen();

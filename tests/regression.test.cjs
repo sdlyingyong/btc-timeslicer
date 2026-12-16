@@ -133,6 +133,12 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     getMiniCacheStats: () => Object.assign({}, miniCacheStats),
     resetMiniCacheStats: () => { miniCache = {}; miniCacheStats = { hit: 0, miss: 0 }; },
     miniCachedData: (sym, win, period) => miniCachedData(sym, win, period),
+    // §60：侧栏分组折叠
+    getFoldKey: () => FOLD_KEY,
+    isGroupFolded: k => isGroupFolded(k),
+    toggleGroupFold: k => toggleGroupFold(k),
+    loadFoldState: () => loadFoldState(),
+    resetFoldState: () => { groupFolded = new Set(); try { localStorage.removeItem(FOLD_KEY); } catch (e) {} },
     // §59：视口渲染缓存 + 单遍桶聚合（K 多优化）
     getVpCache: () => vpCache,
     resetVpCache: () => { vpCache = null; vpStats = { hit: 0, miss: 0 }; },
@@ -3509,6 +3515,36 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const src59 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
     check('§59 draw 有缓存 hit/miss', /vpStats\.hit\+\+/.test(src59) && /vpStats\.miss\+\+/.test(src59));
     check('§59 桶绘制用缓存（vp.got/vp.vol）', /vp\.got\[x\]/.test(src59) && /vp\.vol/.test(src59));
+  }
+
+  // ============ 60. 侧栏分组折叠 ============
+  // 用户：「不用的模块点标题栏折叠起来，再点一下展开，状态记住；拖拽排序仍保留」。
+  {
+    API.resetFoldState();
+    check('§60 默认不折叠', !API.isGroupFolded('sim') && !API.isGroupFolded('tools'));
+    API.toggleGroupFold('sim');
+    check('§60 点标题折叠 sim', API.isGroupFolded('sim'));
+    check('§60 折叠只影响本组', !API.isGroupFolded('tools'));
+    check('§60 折叠写入 localStorage', /"sim"/.test(store[API.getFoldKey()] || ''), String(store[API.getFoldKey()]));
+    API.toggleGroupFold('sim');
+    check('§60 再点一次展开', !API.isGroupFolded('sim'));
+
+    // 重载状态：写入两个组 → 从 localStorage 恢复
+    API.toggleGroupFold('sim'); API.toggleGroupFold('trades');
+    API.resetFoldState();     // 清内存与 localStorage
+    store[API.getFoldKey()] = JSON.stringify(['sim', 'focus']);
+    API.loadFoldState();
+    check('§60 重载恢复折叠集合', API.isGroupFolded('sim') && API.isGroupFolded('focus') && !API.isGroupFolded('tools'),
+      store[API.getFoldKey()]);
+
+    // 静态守卫：CSS 折叠类 + 点击折叠 + 拖拽仍保留 + 重置按钮清折叠
+    const s60 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    const h60 = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    check('§60 CSS 有 folded 隐藏规则', /\.folded\s*>/.test(h60) && /display:\s*none/.test(h60));
+    check('§60 标题栏点击折叠', /addEventListener\('click'[\s\S]{0,300}toggleGroupFold/.test(s60));
+    check('§60 拖拽排序仍保留', /initSort\(\)/.test(s60));
+    check('§60 重置刷新清折叠状态', /removeItem\(FOLD_KEY\)/.test(s60));
+    API.resetFoldState();
   }
 
   // ============ 汇总 ============

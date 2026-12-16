@@ -173,6 +173,11 @@
   .sim-log-i { padding: 2px 0; color: #aeb7c7; font-size: 11px; line-height: 1.4; word-break: break-all; }
   /* ---- §27 工具条排序：按住拖动自定义顺序 ---- */
   .group-label { cursor: grab; user-select: none; }
+  /* §60：分组折叠——只留标题栏，点标题展开/收起 */
+  .group-label { position: relative; padding-left: 14px; }
+  .group-label::before { content: "▾"; position: absolute; left: 0; top: 0; color: #5e6b82; font-size: 9px; line-height: 14px; }
+  .group.folded > :not(.group-label) { display: none; }
+  .group.folded .group-label::before { content: "▸"; }
   .group-label:active { cursor: grabbing; }
   .tools > button, .tools > label.chk, .tools > .seg { cursor: grab; user-select: none; }
   .tools > button:active, .tools > label.chk:active, .tools > .seg:active { cursor: grabbing; }
