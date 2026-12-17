@@ -3859,3 +3859,23 @@ draw() 在 xW<1（每根 K 线不足 1px，走桶聚合）时，每帧对可见�
 - 用户：「一个路口够了吧，不需要多个入口」。确认：留「看盘+复盘」两入口。
 - 导航 + 首页删 ETH 复盘入口卡片；看盘卡片说明改为"可切换 BTC/ETH"。ETH 复盘页保留可直达（/btc-timeslicer/eth/），仅从导航移除。
 - 复盘页切 ETH 待后续（需让 §33 分片在 review 实例加载）。博客提交 `b02322e`。
+
+---
+
+# §62 修复：刷新后回到最新（位置保存竞态）
+
+用户：「每次打开不是记录上次的位置了，刷新页面后回到最新」。
+
+## 62.1 根因（真浏览器复现）
+平移后 0.3 秒刷新 → 回到最新。原因：`scheduleViewSave()` 用 **2 秒防抖**，
+用户操作后很快刷新（F5/关标签）时定时器还没触发，localStorage 里 `kline_session_v1` 为空
+（实测刷新前 `{}`），`loadSession()` 读不到 RESTORE → setView 默认停最新。
+
+## 62.2 修复（`share/app.js`）
+1. `flushSessionSave()`：清掉 sessSaveTimer/viewSaveTimer，立即 `saveSessionNow()`。
+2. 监听 `pagehide` + `beforeunload` 双保险（移动端 Safari 只可靠触发 pagehide）→ 卸载瞬间强制落盘。
+3. 防抖 2000ms → **600ms**（卸载事件未触发时也能保住；序列化体积很小无性能问题）。
+
+## 62.3 验收
+- 回归 **725 → 730 PASS / 0 FAIL**（§62 +5）；冒烟 63/0；build check `[OK]`
+- 真浏览器复现场景：平移后 0.3s 刷新 → 刷新前 localStorage 空、刷新后 viewStart=1767 写入、视图停在 2024-2025 历史位置（修复前回到最新）

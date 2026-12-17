@@ -181,6 +181,8 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     forceEthSession: v => { ethSessionForce = !!v; },
     setRestoreDirect: r => { RESTORE = r; },
     getSavedView: (sym, period) => viewStore[sym + '|' + period],
+    // §62：页面卸载强制保存（防抖未到就刷新导致位置丢失）
+    flushSessionSave: () => flushSessionSave(),
     ethGridTs: (p, i) => ethTsOf(p, i),
     getViewStart: () => viewStart, getViewCount: () => viewCount,
     setSessionRaw: raw => localStorage.setItem(SESSION_KEY, raw),
@@ -3577,6 +3579,28 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const h61 = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     check('§61 HTML 小窗默认不勾选', !/id="minichart"[^>]*checked/.test(h61));
     check('§61 标题栏绘制缩小按钮', /btcMiniShrinkHit/.test(s61) && /btnMiniShrink/.test(s61));
+  }
+
+  // ============ 62. 刷新位置丢失（防抖竞态）============
+  // 用户：「刷新页面后回到最新」。根因：平移后 2s 防抖未触发就刷新 → localStorage 空 → 无法恢复。
+  {
+    API.resetFoldState();
+    await API.setView(null, '1d');
+    API.setSessionRaw('{}');
+    const s62a = JSON.parse(store['kline_session_v1'] || '{}');
+    check('§62 前置：localStorage 无保存位置', !s62a.viewStart);
+
+    // 模拟平移（改 viewStart）后立即刷新：清掉防抖定时器，再走卸载强制保存
+    API.setViewRange(1500, 260);
+    API.flushSessionSave();
+    const s62b = JSON.parse(store['kline_session_v1'] || '{}');
+    check('§62 卸载强制保存 viewStart', s62b.viewStart === 1500, JSON.stringify(s62b.viewStart));
+    check('§62 卸载强制保存 viewStore', s62b.viewStore && s62b.viewStore['BTC|1d'] &&
+      s62b.viewStore['BTC|1d'].viewStart === 1500, JSON.stringify(s62b.viewStore));
+
+    const s62 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§62 监听 pagehide 强制保存', /addEventListener\('pagehide'/.test(s62) && /flushSessionSave/.test(s62));
+    check('§62 监听 beforeunload 强制保存', /addEventListener\('beforeunload'/.test(s62));
   }
 
   // ============ 汇总 ============

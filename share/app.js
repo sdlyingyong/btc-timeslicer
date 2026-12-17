@@ -319,11 +319,23 @@ function scheduleSessionSave() {
   if (sessSaveTimer) clearTimeout(sessSaveTimer);
   sessSaveTimer = setTimeout(saveSessionNow, 500);
 }
-// 视图位置保存：仅在平移/缩放停止后才写（2s 防抖），避免高频操作反复序列化 20 币数据写 localStorage
+// 视图位置保存：仅在平移/缩放停止后才写（600ms 防抖）+ 卸载时强制落盘（§62）。
+// 缩短为 600ms 是为了在卸载事件未触发的浏览器里也能保住位置；序列化体积很小，无性能问题。
 let viewSaveTimer = null;
 function scheduleViewSave() {
   if (viewSaveTimer) clearTimeout(viewSaveTimer);
-  viewSaveTimer = setTimeout(saveSessionNow, 2000);
+  viewSaveTimer = setTimeout(saveSessionNow, 600);
+}
+// §62：页面卸载/隐藏时立即落盘——平移后 2s 防抖未到就刷新会丢位置（用户报「刷新回到最新」）。
+//      清掉待触发的定时器，只写一次；beforeunload/pagehide 双保险（移动端 Safari 只可靠触发 pagehide）。
+function flushSessionSave() {
+  if (sessSaveTimer) { clearTimeout(sessSaveTimer); sessSaveTimer = null; }
+  if (viewSaveTimer) { clearTimeout(viewSaveTimer); viewSaveTimer = null; }
+  saveSessionNow();
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('pagehide', flushSessionSave);
+  window.addEventListener('beforeunload', flushSessionSave);
 }
 
 // ================= 交割单导入 / 开平仓标注 =================
