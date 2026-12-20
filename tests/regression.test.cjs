@@ -210,6 +210,8 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     clearLines: () => { lines = []; linesStore[lineKey()] = []; saveSessionNow(); },
     // §24 供应线/需求线
     getHLevelStyle: () => HLEVEL_STYLE, saveSessionNow,
+    // §63：测量标签显示两端点时间差
+    fmtSpan: min => fmtSpan(min), getMeasureLabelText: () => lastMeasureLabelText,
     // §25 水平通道配色
     getHChannelStyle: () => HCHANNEL_STYLE,
     setView, getCur: () => cur, getRightTs: () => rightTs,
@@ -3601,6 +3603,22 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const s62 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
     check('§62 监听 pagehide 强制保存', /addEventListener\('pagehide'/.test(s62) && /flushSessionSave/.test(s62));
     check('§62 监听 beforeunload 强制保存', /addEventListener\('beforeunload'/.test(s62));
+  }
+
+  // ============ 63. 测量标签显示时间差 ============
+  // 用户：「复盘的测量不要显示多少根K，显示成多少分钟/小时/天，看到两个端点之间的时间」。
+  {
+    const f = API.fmtSpan;
+    check('§63 分钟级', f(30) === '30 分钟', f(30));
+    check('§63 1 分钟', f(1) === '1 分钟', f(1));
+    check('§63 小时级', f(120) === '2 小时', f(120));
+    check('§63 小时+分钟', f(150) === '2 小时 30 分钟', f(150));
+    check('§63 天级', f(1440) === '1 天', f(1440));
+    check('§63 天+小时', f(1620) === '1 天 3 小时', f(1620));
+    check('§63 0 分钟', f(0) === '0 分钟', f(0));
+    const s63 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    check('§63 测量标签不再显示「根」', !/·\s*\$\{bars\}根/.test(s63));
+    check('§63 标签用时间差', /fmtSpan\(/.test(s63) && /lastMeasureLabelText/.test(s63));
   }
 
   // ============ 汇总 ============

@@ -2038,7 +2038,7 @@ function drawLines() {
       ctx.lineWidth = isSel ? 2 : 1.4;
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
       if (isSel) { drawHandle(x1, y1); drawHandle(x2, y2); }
-      else drawMeasureLabel(x1, y1, x2, y2, ln.y1, ln.y2, lnIdx(ln, 'x1'), lnIdx(ln, 'x2'));
+      else drawMeasureLabel(x1, y1, x2, y2, ln.y1, ln.y2, ln.x1, ln.x2);
     } else if (ln.type === 'trade') {
       drawTrade(ln, isSel);
     }
@@ -2071,7 +2071,8 @@ function drawLines() {
     ctx.strokeStyle = '#3fd0ff'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(hover.x, hover.y); ctx.stroke();
     ctx.setLineDash([]);
-    drawMeasureLabel(x1, y1, hover.x, hover.y, drawingMeasure.y1, yToPrice(hover.y), lnIdx(drawingMeasure, 'x1'), xToIdx(hover.x));
+    drawMeasureLabel(x1, y1, hover.x, hover.y, drawingMeasure.y1, yToPrice(hover.y),
+      drawingMeasure.x1, barTs(xToIdx(hover.x)));
   }
   if (toolMode === 'hchannel' && drawingHChannel) {
     // 第一条水平线已定，跟随光标预览第二条
@@ -2087,14 +2088,24 @@ function drawLines() {
     ctx.setLineDash([]);
   }
 }
-// 测量标签：显示价格差、涨跌幅%、跨越K线根数
-function drawMeasureLabel(x1, y1, x2, y2, p1, p2, idx1, idx2) {
+// §63：分钟跨度 → 人类可读（分钟/小时/天）。输入为分钟数（测量两端点时间戳之差）
+function fmtSpan(min) {
+  let m = Math.max(0, Math.round(min));
+  if (m < 60) return m + ' 分钟';
+  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  if (d > 0) return d + ' 天' + (h ? ' ' + h + ' 小时' : '');
+  return (Math.floor(m / 60)) + ' 小时' + (mm ? ' ' + mm + ' 分钟' : '');
+}
+let lastMeasureLabelText = '';   // §63：测试钩子——最近一次测量标签文本
+// 测量标签：显示价格差、涨跌幅%、两端点之间的时间跨度（§63 替代原「N根」）
+function drawMeasureLabel(x1, y1, x2, y2, p1, p2, ts1, ts2) {
   const dPrice = p2 - p1;
   const pct = p1 !== 0 ? (dPrice / p1 * 100) : 0;
-  const bars = Math.abs(Math.round(idx2 - idx1)) + 1;
+  const span = fmtSpan(Math.abs(ts2 - ts1));
   const up = dPrice >= 0;
   const col = up ? '#ef4d4d' : '#2fbf71';
-  const txt = `${dPrice >= 0 ? '+' : ''}${dPrice.toFixed(2)}  (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)  · ${bars}根`;
+  const txt = `${dPrice >= 0 ? '+' : ''}${dPrice.toFixed(2)}  (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)  · ${span}`;
+  lastMeasureLabelText = txt;
   ctx.font = 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const w = ctx.measureText(txt).width + 16, h = 18;
