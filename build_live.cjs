@@ -46,6 +46,12 @@ const ENTRIES = [
     // §44：ETH 复盘独立页 —— 引 manifest 让 §33 分片渐进加载生效。
     // 与 watch/live 的区别在 app.js：eth 实例不跑 WS/REST（可复现），默认标的 = ETH。
     extraScripts: ['share/eth/manifest.js']
+  },
+  {
+    dir: 'pepe', instance: 'pepe', title: '<title>PEPE 时光机 · 复盘</title>',
+    // §64：PEPE 复盘独立页 —— 引 manifest 让 §64 分片渐进加载生效。
+    // 与 eth 实例一样不跑 WS/REST（可复现），默认标的 = PEPE；额外支持 5m 周期。
+    extraScripts: ['share/pepe/manifest.js']
   }
 ];
 

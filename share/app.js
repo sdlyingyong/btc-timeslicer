@@ -11,6 +11,8 @@ const APP_INSTANCE = (typeof window !== 'undefined' && window.__APP_INSTANCE__)
   ? String(window.__APP_INSTANCE__) : 'review';
 const STORAGE_NS = APP_INSTANCE === 'review' ? '' : APP_INSTANCE + '__';
 // ==== §30 INSTANCE NS END ====
+// §64：PEPE 复盘独立入口（/pepe/）。声明提前——标题与会话恢复在文件前段就要读它。
+const IS_PEPE_PAGE = APP_INSTANCE === 'pepe';
 
 
 const SYMBOLS = {
@@ -18,7 +20,8 @@ const SYMBOLS = {
 };
 const PERIODS = [
   { p: '1d', label: '日线' }, { p: '4h', label: '4 小时' },
-  { p: '1h', label: '1 小时' }, { p: '15m', label: '15 分' }
+  { p: '1h', label: '1 小时' }, { p: '15m', label: '15 分' },
+  { p: '5m', label: '5 分' }   // §64：PEPE 新增 5 分钟周期（其它实例无 5m 数据 → 按钮自动 disabled）
 ];
 const PAD_L = 8, PAD_R = 62, PAD_T = 12, PAD_B = 52;   // §13：底部 padding 加大 20px，给光标时间留独立行（避免覆盖 VOL 区与时间轴日期）
 const canvas = document.getElementById('chart');
@@ -229,7 +232,18 @@ let goToOpen = false;   // 日期跳转对话框打开标志（打开时屏蔽�
 function dataLen() { return DS ? DS.len : 0; }
 function getBar(i) { return DS ? DS.getBar(i) : null; }
 function fmt(n) { return Number(n).toLocaleString('en-US'); }
-function fmtPrice(p) { return p >= 1000 ? Number(p).toLocaleString('en-US', { maximumFractionDigits: 2 }) : Number(p).toFixed(2); }
+// §64：小币价（PEPE ≈ 4e-6）必须自适应小数位，否则整条价格轴全是 0.00。
+// BTC/ETH 的价格（≥1）输出与旧版完全一致，不影响既有入口。
+function fmtPrice(p) {
+  const n = Number(p);
+  if (!isFinite(n)) return '--';
+  const a = Math.abs(n);
+  if (a >= 1000) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (a >= 1) return n.toFixed(2);
+  if (a >= 0.01) return n.toFixed(4);
+  if (a >= 0.0001) return n.toFixed(6);
+  return n.toFixed(8);
+}
 // 时间戳兼容：数字=分钟epoch（紧凑单文件版）；字符串="YYYY-MM-DD HH:mm:ss"（多品种分块版）
 function tsStr(v) {
   if (typeof v === 'number') {
@@ -283,6 +297,7 @@ let linesStore = {};          // 标的 -> 画线数组（X 以时间戳存储�
 let viewStore = {};           // "SYM|period" -> {viewStart, viewCount}  浏览位置（按周期独立记忆）
 let RESTORE = null;           // 首次启动待恢复的 {sym,period,viewStart,viewCount}
 let ethSessionForce = false;  // §50：测试钩子——强制按 ETH 复盘实例语义恢复会话（生产恒 false）
+let pepeSessionForce = false; // §64：测试钩子——强制按 PEPE 异步分片语义恢复会话（生产恒 false）
 let sessSaveTimer = null;
 function sessionKey() { return curSym + '|' + cur; }   // 浏览位置：按 标的|周期 独立记忆
 function lineKey() { return curSym; }                    // 画线：按 标的 共享（时间戳锚定，跨周期显示）
@@ -296,7 +311,8 @@ function loadSession() {
       if (s.viewStore && typeof s.viewStore === 'object') viewStore = s.viewStore;
       // §50：ETH 是异步分片，启动时 SYMBOLS['ETH'] 尚未注册。若因这个就丢掉 RESTORE，
       // 用户上次看到的时间就永远回不去。ETH 实例下 sym==='ETH' 无条件接受（数据加载后 setView 会消费）。
-      const symReady = SYMBOLS[s.sym] || ((APP_INSTANCE === 'eth' || ethSessionForce) && s.sym === 'ETH');
+      const symReady = SYMBOLS[s.sym] || ((APP_INSTANCE === 'eth' || ethSessionForce) && s.sym === 'ETH') ||
+        ((APP_INSTANCE === 'pepe' || pepeSessionForce) && s.sym === 'PEPE');
       if (s.sym && symReady && s.period &&
           typeof s.viewStart === 'number' && typeof s.viewCount === 'number') {
         RESTORE = { sym: s.sym, period: s.period, viewStart: s.viewStart, viewCount: s.viewCount };
@@ -1415,7 +1431,8 @@ function syncPeriodButtons() {
   });
   document.getElementById('title').textContent = curSym + ' · 时光机' +
     (APP_INSTANCE === 'live' ? '（看盘）' : APP_INSTANCE === 'watch' ? '（自选）' :
-     APP_INSTANCE === 'eth' ? (curSym === 'BTC' ? '（大盘对照）' : '（ETH 复盘）') : '（复盘）');
+     APP_INSTANCE === 'eth' ? (curSym === 'BTC' ? '（大盘对照）' : '（ETH 复盘）') :
+     APP_INSTANCE === 'pepe' ? (curSym === 'BTC' ? '（大盘对照）' : '（PEPE 复盘）') : '（复盘）');
 }
 
 // §53：加载提示内容未变则不写 DOM（draw 每帧调用，避免无谓重排）
@@ -1534,7 +1551,7 @@ function draw() {
   if (!anyLoaded) {
     // §47：ETH 分片还没加载到当前视口（如翻到 2021-05 之前的早期年份）——
     // 主图可以不画，但 BTC 缩略图必须照常显示（BTC 是内联全量、网格公式不依赖 ETH 数据）。
-    if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) paintBtcMini(viewStart, viewCount);
+    if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC' || curSym === 'PEPE')) paintBtcMini(viewStart, viewCount);
     if (invertAxis) paintInvertArrow();   // §57：反向状态箭头（即使主图数据未加载也要提示）
     return;
   }
@@ -1621,7 +1638,7 @@ function draw() {
       const p = pmin + (pmax - pmin) * t / ticks;
       const y = yP(p);
       ctx.beginPath(); ctx.moveTo(PAD_L, y); ctx.lineTo(PAD_L + plotW, y); ctx.stroke();
-      ctx.fillText(p.toFixed(2), PAD_L + plotW + 5, y + 3);
+      ctx.fillText(fmtPrice(p), PAD_L + plotW + 5, y + 3);
     }
   }
 
@@ -1807,7 +1824,7 @@ function draw() {
   ctx.fillRect(PAD_L - 2, taTop, plotW + 2, H - taTop);
   ctx.strokeStyle = '#222b3d'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(PAD_L, taTop); ctx.lineTo(PAD_L + plotW, taTop); ctx.stroke();
-  const PERIOD_MIN = { '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
+  const PERIOD_MIN = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
   const pMin = PERIOD_MIN[cur] || 15;
   const visMin = nVis * pMin;                  // 可视时长（分钟）
   const targetMin = visMin / 7;                // 目标标签间隔
@@ -1910,7 +1927,7 @@ function draw() {
 
   // §47：ETH 复盘页画 BTC 缩略图（用网格公式算时间窗，不依赖 anyLoaded）。
   //       主图有 ETH 数据时在这画；ETH 数据没加载时由下方 !anyLoaded 分支单独画。
-  if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) paintBtcMini(vs0, nVis);
+  if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC' || curSym === 'PEPE')) paintBtcMini(vs0, nVis);
   if (invertAxis) paintInvertArrow();   // §57：反向状态箭头（画在最上层，半透明不遮挡）
   ctx.restore(); // §10 橡皮筋 translate 还原
 }
@@ -2104,7 +2121,7 @@ function drawMeasureLabel(x1, y1, x2, y2, p1, p2, ts1, ts2) {
   const span = fmtSpan(Math.abs(ts2 - ts1));
   const up = dPrice >= 0;
   const col = up ? '#ef4d4d' : '#2fbf71';
-  const txt = `${dPrice >= 0 ? '+' : ''}${dPrice.toFixed(2)}  (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)  · ${span}`;
+  const txt = `${dPrice >= 0 ? '+' : ''}${fmtPrice(dPrice)}  (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)  · ${span}`;
   lastMeasureLabelText = txt;
   ctx.font = 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -2400,7 +2417,7 @@ canvas.addEventListener('mousedown', e => {
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
 
   // §48/§49/§51：BTC 小窗 —— 互换图标、右下角缩放、标题栏拖动、窗内点击联动光标
-  if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(mx, my)) {
+  if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC' || curSym === 'PEPE') && btcMiniHit(mx, my)) {
     if (btcMiniCloseHit(mx, my)) {
       btcMiniClose();                      // §56：点 × 关闭小窗
     } else if (btcMiniShrinkHit(mx, my)) {
@@ -2552,7 +2569,7 @@ canvas.addEventListener('mousemove', e => {
   hover.x = e.clientX - rect.left; hover.y = e.clientY - rect.top;
 
   // §51：光标在小窗内 → 主图十字光标联动到同一时间（不滚动视图）
-  if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC') && btcMiniHit(hover.x, hover.y)) {
+  if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC' || curSym === 'PEPE') && btcMiniHit(hover.x, hover.y)) {
     canvas.style.cursor = (btcMiniSwapHit(hover.x, hover.y) || btcMiniCloseHit(hover.x, hover.y) || btcMiniShrinkHit(hover.x, hover.y)) ? 'pointer' :
                           btcMiniResizeHit(hover.x, hover.y) ? 'nwse-resize' :
                           btcMiniTitleHit(hover.x, hover.y) ? 'move' : 'crosshair';
@@ -2859,7 +2876,7 @@ canvas.addEventListener('wheel', e => {
   e.preventDefault();
   // §46：BTC 缩略图上滚轮不缩放主图（只读小窗）
   const rect = canvas.getBoundingClientRect();
-  if (IS_ETH_PAGE && btcMiniOn && btcMiniHit(e.clientX - rect.left, e.clientY - rect.top)) return;
+  if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && btcMiniHit(e.clientX - rect.left, e.clientY - rect.top)) return;
   // 触控板：高频小 delta（像素）；鼠标：一格≈120。归一化后累积。
   wheelAccum += e.deltaY / DELTA_NORM;
   panAccum += e.deltaX;                       // 横向像素直接累积（与拖拽同量纲）
@@ -3442,18 +3459,26 @@ if (IS_ETH_PAGE) {
   if (btcBtn) btcBtn.style.display = '';   // §47：显示 BTC 按钮供一键切换
   if (ethBtn) ethBtn.style.display = '';
 }
+if (IS_PEPE_PAGE) {
+  const btcBtn = document.querySelector('.symbols button[data-sym="BTC"]');
+  const pepeBtn = document.querySelector('.symbols button[data-sym="PEPE"]');
+  if (btcBtn) btcBtn.style.display = '';
+  if (pepeBtn) pepeBtn.style.display = '';
+  const ethBtn = document.querySelector('.symbols button[data-sym="ETH"]');
+  if (ethBtn) ethBtn.style.display = 'none';
+}
 // 若有上次会话则恢复到上次的标的+周期，否则默认 BTC 日线（ETH 复盘页固定 ETH）
-const START_SYM = IS_ETH_PAGE ? 'ETH' : ((RESTORE && SYMBOLS[RESTORE.sym]) ? RESTORE.sym : 'BTC');
+const START_SYM = IS_ETH_PAGE ? 'ETH' : IS_PEPE_PAGE ? 'PEPE' : ((RESTORE && SYMBOLS[RESTORE.sym]) ? RESTORE.sym : 'BTC');
 const START_PERIOD = RESTORE ? RESTORE.period : '1d';
 document.querySelectorAll('.symbols button').forEach(x => x.classList.remove('active'));
 (document.querySelector(`.symbols button[data-sym="${START_SYM}"]`) ||
  document.querySelector('.symbols button[data-sym="BTC"]')).classList.add('active');
 resize();
-if (IS_ETH_PAGE) {
-  // §44：ETH 是异步分片数据（manifest 只有年份清单，首屏要 fetch 最近一年才有 K 线），
-  //     不能像 BTC 那样同步 setView('ETH')——那时 SYMBOLS['ETH'] 还不存在会崩。
+if (IS_ETH_PAGE || IS_PEPE_PAGE) {
+  // §44/§64：ETH/PEPE 是异步分片数据（manifest 只有年份清单，首屏要 fetch 最近一年才有 K 线），
+  //     不能像 BTC 那样同步 setView()——那时 SYMBOLS[SYM] 还不存在会崩。
   //     先 loading，等首个分片 materialize 后再 setView；其余年份由后台引导继续补齐。
-  setLoading('ETH 历史加载中…');
+  setLoading((IS_PEPE_PAGE ? 'PEPE' : 'ETH') + ' 历史加载中…');
 } else {
   setView(START_SYM, START_PERIOD);
 }
@@ -3659,7 +3684,7 @@ function watchGetStatus() {
 }
 // §36：用户要的不是「WS 已连接 · 刚刚 · 数据至 …」这种又长又看不出差距的一句话，
 // 而是明确回答两件事：**同步到最新了吗？落后多少分钟？** 所以拆成两行短文案。
-const PERIOD_MIN_OF = { '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
+const PERIOD_MIN_OF = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
 
 // 落后多少分钟：以**末根 K 线的收盘时间**为基准（正在走的那根 → 0，即已同步到最新）。
 // 返回 null 表示压根没有数据 —— 与 0 严格区分，绝不用 0 假装「已同步」。
@@ -4269,6 +4294,223 @@ async function ethBootstrap() {
 //      §31 降为兜底，两者**绝不同时跑**（同一份数组两个写入方会互相覆盖）。
 if (liveShouldRun() && !watchShouldRun()) liveRefreshStart();
 if (watchShouldRun()) watchInit();
+
+// ================= §64 PEPE 全量历史（OKX 永续 · 5m 基础 · UTC 年分片）=================
+// 与 §33 ETH 同构：manifest 只给年份清单，年份分片用 <script src> 渐进注入（file:// 也能用），
+// 新→旧串行加载，每片落地即 materialize。失败显式写进 loading，绝不假装有数据。
+// ⚠️ 口径：5 个周期全部来自同一份 volCcy（币本位）数据，禁止混用 vol（张）——
+//     PEPE-USDT-SWAP ctVal=10,000,000，混用就是 1e7 倍台阶。
+const PEPE_PERIODS = ['5m', '15m', '1h', '4h', '1d'];
+const PEPE_PREFETCH_YEARS = 2;
+const PEPE_SHARD_TIMEOUT_MS = 30000;
+let pepeForce;
+let pepeLoaderImpl = null;
+let pepeBaseOverride = null;
+let pepeAllPromise = null;
+const pepeLoadedSet = new Set();
+const pepeFailedSet = new Set();
+const pepeInflight = new Map();
+let pepeBuiltYears = new Set();   // §58 增量合并：已纳入 SYMBOLS 的年份
+
+const pepeBaseSaved = (function () {
+  try {
+    const cs = document.currentScript;
+    if (cs && cs.src && /app\.js/.test(cs.src)) return cs.src.replace(/app\.js(\?.*)?$/, '') + 'pepe/';
+  } catch (e) {}
+  try {
+    const list = document.getElementsByTagName ? document.getElementsByTagName('script') : null;
+    for (let i = 0; list && i < list.length; i++) {
+      const src = list[i].src || '';
+      if (/app\.js(\?|$)/.test(src)) return src.replace(/app\.js(\?.*)?$/, '') + 'pepe/';
+    }
+  } catch (e) {}
+  return 'share/pepe/';
+})();
+function pepeManifest() {
+  try {
+    const m = window.PEPEFUT_MANIFEST;
+    return (m && Array.isArray(m.years) && m.years.length) ? m : null;
+  } catch (e) { return null; }
+}
+function pepeShardOf(year) {
+  try { const sh = window.PEPEFUT_SHARDS; return (sh && sh[year]) ? sh[year] : null; }
+  catch (e) { return null; }
+}
+function pepeShouldRun() {
+  if (pepeForce !== undefined) return !!pepeForce;
+  return IS_PEPE_PAGE && !!pepeManifest();
+}
+function pepeSetEnabled(v) { pepeForce = (v === undefined) ? undefined : !!v; }
+function pepeSetLoader(fn) { pepeLoaderImpl = (typeof fn === 'function') ? fn : null; }
+function pepeSetBase(b) { pepeBaseOverride = (typeof b === 'string' && b) ? b : null; }
+function pepeBaseUrl() { return pepeBaseOverride || pepeBaseSaved; }
+function pepeLoadedYears() { return Array.from(pepeLoadedSet).sort((a, b) => a - b); }
+function pepeFailedYears() { return Array.from(pepeFailedSet).sort((a, b) => a - b); }
+function pepePendingYears() {
+  const mf = pepeManifest();
+  if (!mf) return [];
+  return mf.years.map(Number).filter(y => !pepeLoadedSet.has(y) && !pepeFailedSet.has(y)).sort((a, b) => a - b);
+}
+function pepeProgress() {
+  const mf = pepeManifest();
+  return { loaded: pepeLoadedSet.size, failed: pepeFailedSet.size,
+           total: mf ? mf.years.length : 0, pending: pepePendingYears().length };
+}
+function pepeProgressText() {
+  try {
+    const p = pepeProgress();
+    if (!p.total) return '';
+    if (p.failed) return '历史 ' + p.loaded + '/' + p.total + ' · ' + p.failed + ' 年加载失败';
+    if (p.pending) return '历史加载中 ' + p.loaded + '/' + p.total;
+    return '全量 ' + p.loaded + ' 年';
+  } catch (e) { return ''; }
+}
+function pepeReset() {
+  pepeLoadedSet.clear(); pepeFailedSet.clear(); pepeInflight.clear(); pepeAllPromise = null; pepeBuiltYears.clear();
+}
+function pepeRegisterExisting() {
+  const mf = pepeManifest();
+  if (!mf) return 0;
+  let n = 0;
+  for (const y of mf.years) {
+    const yy = Number(y);
+    if (pepeShardOf(yy)) { pepeLoadedSet.add(yy); pepeFailedSet.delete(yy); n++; }
+  }
+  return n;
+}
+function pepeLoadYear(year) {
+  const y = Number(year);
+  if (pepeLoadedSet.has(y)) return Promise.resolve(true);
+  if (pepeInflight.has(y)) return pepeInflight.get(y);
+  let settleFn = null;
+  const p = new Promise(res => { settleFn = res; });
+  const settle = ok => {
+    pepeInflight.delete(y);
+    if (ok) { pepeLoadedSet.add(y); pepeFailedSet.delete(y); }
+    else pepeFailedSet.add(y);
+    settleFn(!!ok);
+  };
+  pepeInflight.set(y, p);
+  if (pepeShardOf(y)) { settle(true); return p; }
+  if (pepeLoaderImpl) {
+    let r;
+    try { r = pepeLoaderImpl(y); } catch (e) { settle(false); return p; }
+    Promise.resolve(r).then(v => settle(v !== false), () => settle(false));
+    return p;
+  }
+  let el = null, host = null;
+  try { el = document.createElement('script'); host = document.head || document.body || document.documentElement; } catch (e) {}
+  if (!el || !host || !host.appendChild) { settle(false); return p; }
+  let done = false, to = null;
+  const finish = ok => { if (done) return; done = true; if (to) clearTimeout(to); settle(ok); };
+  to = setTimeout(() => finish(false), PEPE_SHARD_TIMEOUT_MS);
+  el.src = pepeBaseUrl() + y + '.js';
+  el.async = true;
+  el.onload = () => finish(!!pepeShardOf(y));
+  el.onerror = () => finish(false);
+  try { host.appendChild(el); } catch (e) { finish(false); }
+  return p;
+}
+function pepeEnsureSymbol(sym) {
+  if (!SYMBOLS[sym]) SYMBOLS[sym] = { data: {}, map: { '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d' } };
+  const s = SYMBOLS[sym];
+  PEPE_PERIODS.forEach(p => { if (!Array.isArray(s.data[p])) s.data[p] = []; });
+  return s;
+}
+// 与 §58 ethIncrementalMerge 同构：有序归并，同 ts 覆盖、新 ts 插入，实时尾柱天然保留。
+function pepeIncrementalMerge(sym, period, newBars) {
+  const s = pepeEnsureSymbol(sym);
+  const arr = Array.isArray(s.data[period]) ? s.data[period] : (s.data[period] = []);
+  const res = { added: 0, replaced: 0, minIdx: -1 };
+  if (!Array.isArray(newBars) || !newBars.length) return res;
+  const incoming = [];
+  for (const raw of newBars) {
+    if (!Array.isArray(raw) || raw.length < 6 || !isFinite(raw[0])) continue;
+    incoming.push(raw.slice(0, 6));
+  }
+  if (!incoming.length) return res;
+  incoming.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < arr.length || j < incoming.length) {
+    let take;
+    if (j >= incoming.length) take = arr[i++];
+    else if (i >= arr.length) { take = incoming[j++]; res.added++; }
+    else if (arr[i][0] < incoming[j][0]) take = arr[i++];
+    else if (arr[i][0] > incoming[j][0]) { take = incoming[j++]; res.added++; }
+    else { take = incoming[j++]; if (take[4] !== arr[i][4] || take[5] !== arr[i][5]) res.replaced++; i++; }
+    if (res.minIdx < 0) res.minIdx = out.length;
+    out.push(take);
+  }
+  s.data[period] = out;
+  if (res.added || res.replaced) vpCache = null;
+  return res;
+}
+// 合并后重建 DS（makeInlineDS 的 len 是快照，push 进原数组无效）+ EMA/均量线从改动点回退
+function pepeAfterMerge(sym, period, r) {
+  if (sym !== curSym) return;
+  const isCur = (period === cur) || (cur === '1d' && period === '4h');
+  if (!isCur) return;
+  const s = SYMBOLS[sym];
+  if (!s || !s.data) return;
+  const arr = s.data[s.map[cur] || cur];
+  if (!Array.isArray(arr)) return;
+  const oldLen = DS ? DS.len : 0;
+  const atRight = !oldLen || (viewStart + viewCount) >= oldLen - 1;
+  DS = makeInlineDS(arr);
+  const len = DS.len;
+  if (viewCount > len) viewCount = Math.min(260, len);
+  if (atRight) viewStart = Math.max(vsLo(), len - viewCount);
+  const from = (r && r.minIdx >= 0) ? r.minIdx : 0;
+  [20, 120].forEach(n => { if (typeof emaFullLen[n] === 'number' && emaFullLen[n] > from) emaFullLen[n] = from; });
+  VOL_MA.forEach(mc => { if (typeof volMaFullLen[mc.p] === 'number' && volMaFullLen[mc.p] > from) volMaFullLen[mc.p] = from; });
+  redrawSoon();
+}
+function pepeMaterialize() {
+  const mf = pepeManifest();
+  if (!mf || !pepeLoadedSet.size) return 0;
+  const sym = mf.sym || 'PEPE';
+  const freshYears = pepeLoadedYears().filter(y => !pepeBuiltYears.has(y));
+  if (!freshYears.length) return 0;
+  const sh = (typeof window !== 'undefined' && window.PEPEFUT_SHARDS) || {};
+  const changed = [];
+  for (const p of PEPE_PERIODS) {
+    const incoming = [];
+    for (const y of freshYears) {
+      const o = sh[y];
+      if (!o || !Array.isArray(o[p])) continue;
+      for (const b of o[p]) if (Array.isArray(b) && b.length >= 6 && isFinite(b[0])) incoming.push(b);
+    }
+    if (!incoming.length) continue;
+    const r = pepeIncrementalMerge(sym, p, incoming);
+    if (r.added || r.replaced) changed.push(p);
+  }
+  for (const y of freshYears) pepeBuiltYears.add(y);
+  for (const p of changed) pepeAfterMerge(sym, p, { minIdx: 0 });
+  return changed.length;
+}
+function pepeLoadAll() {
+  if (pepeAllPromise) return pepeAllPromise;
+  if (!pepeShouldRun()) return Promise.resolve(pepeLoadedSet.size);
+  const mf = pepeManifest();
+  if (!mf) return Promise.resolve(0);
+  const years = mf.years.map(Number).sort((a, b) => b - a);
+  const head = years.slice(0, PEPE_PREFETCH_YEARS), rest = years.slice(PEPE_PREFETCH_YEARS);
+  pepeAllPromise = (async () => {
+    for (const y of head) { await pepeLoadYear(y); pepeMaterialize(); }
+    for (const y of rest) { await pepeLoadYear(y); pepeMaterialize(); }
+    return pepeLoadedSet.size;
+  })();
+  return pepeAllPromise;
+}
+async function pepeBootstrap() {
+  if (!pepeShouldRun()) return 0;
+  pepeRegisterExisting();
+  pepeMaterialize();
+  await pepeLoadAll();
+  return pepeLoadedSet.size;
+}
+
 // §44 ETH 复盘独立页：只驱动 §33 分片渐进加载，不跑 watchInit（无 WS/REST 实时）→ 保持可复现。
 //     引导顺序：先加载最近一年 → materialize 进 SYMBOLS → 这时才能 setView('ETH') →
 //     再后台补齐其余年份。提前 setView 会因 SYMBOLS['ETH'] 不存在而崩。
@@ -4288,6 +4530,27 @@ if (APP_INSTANCE === 'eth' && ethShouldRun()) {
       if (SYMBOLS.ETH) { try { setView('ETH', null); } catch (e) {} }
     } catch (e) {
       setLoading('ETH 历史加载失败：' + (e && e.message ? e.message : '未知错误'));
+    }
+  })();
+}
+
+// §64 PEPE 复盘独立页：只驱动分片渐进加载，不跑 WS/REST（保持可复现）。
+// 引导顺序与 §44 相同：先加载最近一年 → materialize → setView('PEPE') → 后台补齐其余年份。
+// 全量加载后再 setView('PEPE', null) 走 savedView 分支，恢复上次浏览位置（§50/§50b）。
+if (APP_INSTANCE === 'pepe' && pepeShouldRun()) {
+  (async () => {
+    try {
+      const mf = pepeManifest();
+      const years = mf ? mf.years.map(Number).sort((x, y) => y - x) : [];
+      pepeRegisterExisting();
+      if (years.length) await pepeLoadYear(years[0]);
+      pepeMaterialize();
+      setView('PEPE', START_PERIOD);
+      setLoading('');
+      await pepeLoadAll();
+      if (SYMBOLS.PEPE) { try { setView('PEPE', null); } catch (e) {} }
+    } catch (e) {
+      setLoading('PEPE 历史加载失败：' + (e && e.message ? e.message : '未知错误'));
     }
   })();
 }
@@ -4569,7 +4832,7 @@ function invertArrowPos() {
   const x = right - sz - 14;
   let y = (sc.mainTop != null ? sc.mainTop : PAD_T) + 16;
   // 小窗在右上角时避让：箭头移到小窗下边缘之下
-  if (IS_ETH_PAGE && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC')) {
+  if ((IS_ETH_PAGE || IS_PEPE_PAGE) && btcMiniOn && (curSym === 'ETH' || curSym === 'BTC' || curSym === 'PEPE')) {
     const r = btcMiniRect();
     if (x >= r.x - sz && x <= r.x + r.w && y <= r.y + r.h + sz) {
       y = r.y + r.h + 12;
@@ -4689,8 +4952,8 @@ function ethTsOf(period, idx) {
   return ETH_ANCHOR[p] + idx * ETH_STEP[p];
 }
 // BTC 时间戳 → 索引（BTC 数据是内联全量数组，二分下界）
-function btcIdxOf(period, ts) {
-  const s = SYMBOLS && SYMBOLS.BTC;
+function btcIdxOf(period, ts, sym) {
+  const s = SYMBOLS && SYMBOLS[sym || 'BTC'];
   const arr = s && s.data && (s.data[period] || s.data['1d']);
   if (!arr || !arr.length) return 0;
   let lo = 0, hi = arr.length;
@@ -4701,6 +4964,12 @@ function btcIdxOf(period, ts) {
 function btcMiniWindow(vs, vc, period) {
   const p = ETH_STEP[period] !== undefined ? period : '1d';
   const i0 = Math.floor(vs), i1 = Math.floor(vs + vc) - 1;
+  // §64：PEPE（及 BTC）数据在内存里，直接用真实 K 线时间，别套 ETH 网格锚点。
+  // ETH 仍走网格公式——早期年份分片未加载时 draw 会提前 return，必须不依赖数据。
+  if (IS_PEPE_PAGE && curSym !== 'ETH') {
+    const b0 = getBar(i0), b1 = getBar(Math.max(i0, i1));
+    if (b0 && b1) return { ts0: b0[0], ts1: b1[0] };
+  }
   return { ts0: ethTsOf(p, i0), ts1: ethTsOf(p, Math.max(i0, i1)) };
 }
 // 测试钩子：暴露锚点表
@@ -4844,8 +5113,8 @@ async function switchSymbolWithWindow(target) {
     i0 = Math.floor((ts0 - (ETH_ANCHOR[period] || ETH_ANCHOR['1d'])) / step);
     i1 = Math.floor((ts1 - (ETH_ANCHOR[period] || ETH_ANCHOR['1d'])) / step) + 1;
   } else {
-    i0 = btcIdxOf(period, ts0);
-    i1 = btcIdxOf(period, ts1) + 1;
+    i0 = btcIdxOf(period, ts0, target);
+    i1 = btcIdxOf(period, ts1, target) + 1;
   }
   const vc = Math.max(20, Math.min(dataLen() - i0, i1 - i0));
   viewCount = vc;

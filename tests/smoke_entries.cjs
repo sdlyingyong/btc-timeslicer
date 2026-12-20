@@ -48,6 +48,7 @@ console.log('=== 入口 HTML 静态检查 ===');
 const htmlOf = f => fs.readFileSync(path.join(REPO, f), 'utf8');
 const REV_HTML = htmlOf('index.html'), LIV_HTML = htmlOf('live/index.html'), WAT_HTML = htmlOf('watch/index.html');
 const ETH_HTML = fs.existsSync(path.join(REPO, 'eth/index.html')) ? htmlOf('eth/index.html') : '';
+const PEPE_HTML = fs.existsSync(path.join(REPO, 'pepe/index.html')) ? htmlOf('pepe/index.html') : '';
 const srcsOf = h => (h.match(/<script src="[^"]+"><\/script>/g) || []).map(s => /src="([^"]+)"/.exec(s)[1]);
 check('§33 复盘入口不引 ETH 分片', !/share\/eth\//.test(REV_HTML), srcsOf(REV_HTML).join(' '));
 // §34：看盘入口升级为多币种，从「不许引」反转为「必须引」，且规格与自选完全对齐。
@@ -302,5 +303,41 @@ check('同一浏览器里四个入口的进度互不覆盖',
   A.w.localStorage.getItem('watch__kline_session_v1') === 'WATCH' &&
   A.w.localStorage.getItem('eth__kline_session_v1') === 'ETH_REVIEW');
 
-console.log('\n======== 四入口冒烟: ' + pass + ' PASS / ' + fail + ' FAIL ========');
+// §64 PEPE 复盘独立入口 /pepe/：真 DOM 起一遍，验默认 PEPE + 5m 按钮 + 不跑实时 + 存储隔离。
+console.log('\n=== PEPE 复盘入口 pepe/index.html ===');
+check('§64 pepe/index.html 已由构建脚本生成', !!PEPE_HTML);
+check('§64 PEPE 入口实例标记 = pepe', /window\.__APP_INSTANCE__='pepe'/.test(PEPE_HTML || ''));
+check('§64 PEPE 入口标题', /<title>PEPE 时光机 · 复盘<\/title>/.test(PEPE_HTML || ''));
+check('§64 PEPE 入口引 manifest', /share\/pepe\/manifest\.js/.test(PEPE_HTML || ''), srcsOf(PEPE_HTML || '').join(' '));
+check('§64 PEPE 的 manifest 排在 app.js 之前', (() => {
+  const a = srcsOf(PEPE_HTML || '');
+  return a.indexOf('../share/pepe/manifest.js') >= 0 && a.indexOf('../share/pepe/manifest.js') < a.indexOf('../share/app.js');
+})(), srcsOf(PEPE_HTML || '').join(' '));
+check('§64 复盘入口不引 PEPE 分片（保持可复现）', !/share\/pepe\//.test(REV_HTML));
+check('§64 入口壳保留 5m 按钮', /data-p="5m"/.test(REV_HTML));
+
+const P = PEPE_HTML ? boot('pepe/index.html') : { errs: ['pepe/index.html 不存在'], marker: '', keys: [], loaded: [], w: null };
+check('§64 PEPE 入口无脚本错误', P.errs.length === 0, P.errs.join(' | ') || '干净');
+check('§64 PEPE 入口实例标记 = pepe', P.marker === 'pepe', String(P.marker));
+check('§64 PEPE 脚本顺序 = data → pepe manifest → app',
+  P.loaded.join(' ') === 'share/data.js share/pepe/manifest.js share/app.js', P.loaded.join(' '));
+check('§64 PEPE 入口读到 PEPEFUT_MANIFEST', !!P.w && !!P.w.PEPEFUT_MANIFEST,
+  P.w && P.w.PEPEFUT_MANIFEST ? P.w.PEPEFUT_MANIFEST.inst : 'null');
+check('§64 PEPE 入口不跑实时（无 #watchStatus）', !!P.w && !P.w.document.getElementById('watchStatus'));
+check('§64 PEPE 入口默认标的 PEPE', (() => {
+  if (!P.w) return false;
+  const bs = [...P.w.document.querySelectorAll('.symbols button')];
+  return bs.some(b => b.dataset.sym === 'PEPE' && b.classList.contains('active'));
+})(), P.w ? [...P.w.document.querySelectorAll('.symbols button')].map(b => b.dataset.sym + (b.classList.contains('active') ? '*' : '')).join(',') : 'null');
+check('§64 PEPE 入口写入 pepe__ 前缀键（与其它入口隔离）',
+  P.keys.length === 0 || P.keys.every(k => k.startsWith('pepe__')), P.keys.join(',') || '(还没写)');
+A.w.localStorage.setItem('pepe__kline_session_v1', 'PEPE_REVIEW');
+check('同一浏览器里五个入口的进度互不覆盖',
+  A.w.localStorage.getItem('kline_session_v1') === 'REVIEW' &&
+  A.w.localStorage.getItem('live__kline_session_v1') === 'LIVE' &&
+  A.w.localStorage.getItem('watch__kline_session_v1') === 'WATCH' &&
+  A.w.localStorage.getItem('eth__kline_session_v1') === 'ETH_REVIEW' &&
+  A.w.localStorage.getItem('pepe__kline_session_v1') === 'PEPE_REVIEW');
+
+console.log('\n======== 五入口冒烟: ' + pass + ' PASS / ' + fail + ' FAIL ========');
 process.exit(fail ? 1 : 0);

@@ -59,9 +59,9 @@ for (const k of Object.keys(grid)) {
 //       半屏顶满」，而且任何归一化策略都救不回来。正常行情下历史最大台阶仅约 2.9 倍
 //       （2020-03 疫情崩盘 / 2021-05 崩盘），20 倍阈值既能拦住口径事故又不会误伤真实行情。
 const WIN = { '15m': 2000, '1h': 500, '4h': 200, '1d': 60 };
-function volStepOf(DS) {
+function volStepOf(DS, keys) {
   let maxStep = 0, maxStepAt = '', maxStepPer = '';
-  for (const k of Object.keys(grid)) {
+  for (const k of (keys || Object.keys(grid))) {
     const a = DS[k];
     if (!Array.isArray(a) || a.length < 8) continue;
     const win = Math.min(WIN[k], Math.max(1, Math.floor(a.length / 4)));
@@ -128,6 +128,49 @@ if (!fs.existsSync(ETH_MF)) {
     }
   } catch (e) {
     console.error('[FAIL] ETH 分片校验异常: ' + e.message);
+    critical = true;
+  }
+}
+
+// ---- §64 PEPE 全量历史分片（OKX 永续，5m 基础，按 UTC 自然年）----
+// 五周期全部来自同一份 volCcy（币本位）数据；ctVal=10,000,000，禁止混用 vol（张）。
+const PEPE_MF = path.join(__dirname, 'share', 'pepe', 'manifest.js');
+if (!fs.existsSync(PEPE_MF)) {
+  console.log('PEPE 分片: 未构建（跳过校验）');
+} else {
+  try {
+    const P = require('./build_pepe_shards.cjs');
+    const got = P.loadShardsFromDisk();
+    const pmf = got.manifest;
+    console.log(`PEPE 分片: ${pmf.years.length} 年 / ${pmf.src} / 末根 ${pmf.last}`);
+    const gridP = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
+    for (const k of Object.keys(gridP)) {
+      const arr = got.periods[k], g = gridP[k];
+      if (!Array.isArray(arr) || arr.length === 0) { console.error(`[FAIL] PEPE ${k} 为空（数据损坏）`); critical = true; continue; }
+      let inc = true, gap = 0, mis = 0;
+      for (let i = 1; i < arr.length; i++) {
+        if (arr[i][0] <= arr[i - 1][0]) inc = false;
+        if (arr[i][0] - arr[i - 1][0] !== g) gap++;
+        if (arr[i][0] % g !== 0) mis++;
+      }
+      console.log(`PEPE ${k} n=${arr.length} gap=${gap} mis=${mis} inc=${inc} last=${new Date(arr[arr.length - 1][0] * 60000).toISOString()}`);
+      if (!inc) { console.error(`[FAIL] PEPE ${k} 非递增时间戳（损坏）`); critical = true; }
+      if (mis > 0) { console.error(`[FAIL] PEPE ${k} 有 ${mis} 根网格错位（1d 必须 UTC 00:00 锚定）`); critical = true; }
+      if (gap > 0) { console.warn(`[WARN] PEPE ${k} 有 ${gap} 处缺口`); critical = true; }
+      if (pmf.total && pmf.total[k] !== undefined && arr.length !== pmf.total[k]) {
+        console.error(`[FAIL] PEPE ${k} 根数与 manifest 不自洽: ${arr.length} vs ${pmf.total[k]}`); critical = true;
+      }
+    }
+    // 量能口径：滚动台阶 >20 倍 = vol/volCcy 混用
+    const ps = volStepOf(got.periods, Object.keys(gridP));
+    console.log(`PEPE 量能口径检查: 最大台阶 ×${ps.maxStep.toFixed(2)} @ ${ps.maxStepAt} (${ps.maxStepPer}, 阈值 20)`);
+    if (ps.maxStep > 20) {
+      console.error(`[FAIL] PEPE ${ps.maxStepPer} 在 ${ps.maxStepAt} 附近出现 ×${ps.maxStep.toFixed(1)} 量能台阶：` +
+        '疑似把 vol（张）当成了 volCcy（币），ctVal=10000000');
+      critical = true;
+    }
+  } catch (e) {
+    console.error('[FAIL] PEPE 分片校验异常: ' + e.message);
     critical = true;
   }
 }

@@ -46,8 +46,16 @@ if [ "$RC" -ne 0 ]; then
   exit $RC
 fi
 
-if git diff --quiet share/data.js share/eth; then
-  echo "$(date '+%F %T') share/data.js 与 share/eth/ 均无变化，跳过提交"
+# §64：PEPE 分片尾部增量（OKX PEPE-USDT-SWAP 5m，volCcy 口径）。失败同样中止。
+caffeinate -i /Users/mac/.local/node/bin/node update_pepe_data.cjs
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "$(date '+%F %T') PEPE 分片尾部更新失败 (rc=$RC)，中止提交"
+  exit $RC
+fi
+
+if git diff --quiet share/data.js share/eth share/pepe; then
+  echo "$(date '+%F %T') share/data.js 与 share/eth/、share/pepe/ 均无变化，跳过提交"
   echo "===== 结束 ====="
   exit 0
 fi
@@ -62,10 +70,10 @@ fi
 # 必须把 share/eth 一起 add：只加 share/data.js 时，若当天只有 ETH 分片有新根，
 # 暂存区为空 -> git commit 报 "nothing to commit"，而本脚本没有 set -e，
 # 会一路走到 push 并打印"已提交并推送" —— 典型的静默失败，ETH 尾巴永远落不了盘。
-git add share/data.js share/eth
+git add share/data.js share/eth share/pepe
 
 if git diff --cached --quiet; then
-  echo "$(date '+%F %T') 暂存区无变化（BTC 与 ETH 都没有新数据），跳过提交"
+  echo "$(date '+%F %T') 暂存区无变化（BTC / ETH / PEPE 都没有新数据），跳过提交"
   echo "===== 结束 ====="
   exit 0
 fi

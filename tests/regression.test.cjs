@@ -211,10 +211,10 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     // §24 供应线/需求线
     getHLevelStyle: () => HLEVEL_STYLE, saveSessionNow,
     // §63：测量标签显示两端点时间差
-    fmtSpan: min => fmtSpan(min), getMeasureLabelText: () => lastMeasureLabelText,
+    fmtSpan: min => fmtSpan(min), fmtPrice, getMeasureLabelText: () => lastMeasureLabelText,
     // §25 水平通道配色
     getHChannelStyle: () => HCHANNEL_STYLE,
-    setView, getCur: () => cur, getRightTs: () => rightTs,
+    setView, draw, getCur: () => cur, getRightTs: () => rightTs,
     setViewRange: (vs, vc) => { viewStart = vs; viewCount = vc; },
     parseDateInput,
     // §19 模拟交易
@@ -245,6 +245,13 @@ const fn = new Function('window', 'document', 'localStorage', 'fetch', 'location
     ethShardOf, ethRegisterExisting, ethLoadYear, ethLoadAll, ethReset, ethBootstrap,
     ethLoadedYears, ethFailedYears, ethPendingYears, ethProgress, ethProgressText, ethMaterialize,
     getEthKey: () => (typeof ETH_KEY === 'undefined' ? null : ETH_KEY),
+    // §64：PEPE 复盘入口（5m 基础 + UTC 年分片）
+    pepeShouldRun, pepeSetEnabled, pepeSetLoader, pepeSetBase, pepeManifest, pepeBaseUrl,
+    pepeShardOf, pepeRegisterExisting, pepeLoadYear, pepeLoadAll, pepeReset, pepeBootstrap,
+    pepeLoadedYears, pepeFailedYears, pepePendingYears, pepeProgress, pepeProgressText, pepeMaterialize,
+    pepeIncrementalMerge, pepeEnsureSymbol,
+    forcePepeSession: v => { pepeSessionForce = !!v; },
+    getPeriods: () => PERIODS, getPeriodMinOf: () => PERIOD_MIN_OF,
     // §55：反向看图（价格轴上下翻转）
     setInvertAxis: v => { invertAxis = !!v; }, getInvertAxis: () => invertAxis,
     // §57：反向状态箭头（右上角半透明向下箭头）
@@ -3619,6 +3626,142 @@ const sxT = ts => API.dataXToScreenX(API.findIdxSync(ts));  // 时间戳 -> 屏�
     const s63 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
     check('§63 测量标签不再显示「根」', !/·\s*\$\{bars\}根/.test(s63));
     check('§63 标签用时间差', /fmtSpan\(/.test(s63) && /lastMeasureLabelText/.test(s63));
+  }
+
+
+  // ============ 64. PEPE 复盘入口（5m 周期 + UTC 年分片 + volCcy 口径）============
+  {
+    const s64 = fs.readFileSync(path.join(__dirname, '..', 'share', 'app.js'), 'utf8');
+    const app64 = path.join(__dirname, '..', 'share', 'app.js');
+    const B64 = require(path.join(__dirname, '..', 'build_pepe_shards.cjs'));
+
+    // 64.1 周期常量双处同步（提示词硬性要求）
+    const pr = API.getPeriods(), pm = API.getPeriodMinOf();
+    check('§64 PERIODS 含 5m', pr.some(x => x.p === '5m'), pr.map(x => x.p).join(','));
+    check('§64 PERIOD_MIN_OF[5m] === 5', pm['5m'] === 5, String(pm['5m']));
+    check('§64 时间轴 PERIOD_MIN 含 5m', /const PERIOD_MIN = \{ '5m': 5,/.test(s64));
+    check('§64 时间轴 intMin 步长含 5 分钟档', /\[1, 2, 5, 10, 15,/.test(s64));
+    check('§64 小币价不显示 0.00（PEPE ≈ 4e-6）', API.fmtPrice(0.00000405) === '0.00000405', API.fmtPrice(0.00000405));
+    check('§64 价格格式化不退化 BTC/ETH', API.fmtPrice(81000) === '81,000' && API.fmtPrice(2500) === '2,500',
+      API.fmtPrice(81000) + ' / ' + API.fmtPrice(2500));
+
+    // 64.2 存储隔离：非 review 实例自动加 pepe__ 前缀
+    check('§64 STORAGE_NS 对 pepe 实例加前缀', /STORAGE_NS = APP_INSTANCE === 'review' \? '' : APP_INSTANCE \+ '__'/.test(s64));
+    check('§64 IS_PEPE_PAGE 门控存在', /const IS_PEPE_PAGE = APP_INSTANCE === 'pepe'/.test(s64));
+    check('§64 新增无前缀裸键（裸键检查）', !/localStorage\.setItem\(['"]pepe_/.test(s64));
+
+    // 64.3 门控：review 实例默认不启用（不破坏复盘可复现）
+    API.pepeReset();
+    API.pepeSetEnabled(undefined);
+    check('§64 review 实例 pepeShouldRun = false', API.pepeShouldRun() === false);
+
+    // 64.4 注入假 manifest + 假 loader，验分片渐进加载（不联网）
+    const mf = {
+      sym: 'PEPE', inst: 'PEPE-USDT-SWAP', ctVal: 10000000,
+      src: 'test', first: '2023-05-03T03:55:00Z', last: '2026-12-20T00:00:00Z',
+      years: [2024, 2025, 2026],
+      counts: {}, total: { '5m': 0, '15m': 0, '1h': 0, '4h': 0, '1d': 0 },
+      builtAt: '2026-12-21'
+    };
+    sandbox.window.PEPEFUT_MANIFEST = mf;
+    sandbox.window.PEPEFUT_SHARDS = {};
+    API.pepeSetEnabled(true);
+    check('§64 有 manifest 时 pepeShouldRun = true', API.pepeShouldRun() === true);
+    check('§64 pepeManifest 读到注入的 manifest', API.pepeManifest() === mf);
+    check('§64 pepeBaseUrl 由 app.js 路径推导 pepe/', /pepe\/$/.test(API.pepeBaseUrl()), API.pepeBaseUrl());
+
+    // 假 loader：给每年造 5 个周期各一根（ts 按年区分），验证 materialize 到 SYMBOLS
+    const loaded = [];
+    API.pepeSetLoader(y => {
+      loaded.push(y);
+      const t0 = Date.UTC(y, 0, 1) / 60000;
+      sandbox.window.PEPEFUT_SHARDS[y] = {
+        '5m': [[t0, 1, 2, 0.5, 1.5, 100]], '15m': [[t0, 1, 2, 0.5, 1.5, 100]],
+        '1h': [[t0, 1, 2, 0.5, 1.5, 100]], '4h': [[t0, 1, 2, 0.5, 1.5, 100]],
+        '1d': [[t0, 1, 2, 0.5, 1.5, 100]]
+      };
+      return true;
+    });
+    (async () => {
+      try {
+        const n = await API.pepeBootstrap();
+        check('§64 pepeBootstrap 加载 3 片', n === 3, String(n));
+        check('§64 pepeLoadYear 幂等（不重复加载）', loaded.length === 3, loaded.join(','));
+        const sym = API.getSymbols().PEPE;
+        check('§64 materialize 注册 PEPE 标的', !!sym);
+        check('§64 materialize 5 个周期全部就位', !!sym && ['5m','15m','1h','4h','1d'].every(p => Array.isArray(sym.data[p]) && sym.data[p].length === 3),
+          sym ? JSON.stringify(Object.keys(sym.data).map(k => k + ':' + sym.data[k].length)) : 'null');
+        check('§64 map 含 5m → 5m', !!sym && sym.map['5m'] === '5m');
+        check('§64 pepeProgressText 报全量 3 年', API.pepeProgressText() === '全量 3 年', API.pepeProgressText());
+
+        // 64.5 增量归并：同 ts 覆盖 + 保留更晚的实时尾柱（§58 同款坑）
+        const arr = sym.data['5m'];
+        const tNew = arr[arr.length - 1][0] + 5, tTail = tNew + 5;
+        arr.push([tTail, 9, 9, 9, 9, 999]);
+        const r = API.pepeIncrementalMerge('PEPE', '5m', [[tNew, 3, 4, 2, 3.5, 200]]);
+        const got = sym.data['5m'];
+        check('§64 增量归并新增 1 根', r.added === 1, JSON.stringify(r));
+        check('§64 增量归并保留更晚实时尾柱', got.some(b => b[0] === tTail && b[5] === 999));
+        check('§64 增量归并后仍严格递增', got.every((b, i) => i === 0 || b[0] > got[i - 1][0]));
+
+        // 64.6 会话恢复钩子（异步分片启动时不能丢 RESTORE）
+        API.forcePepeSession(true);
+        store['pepe__kline_session_v1'] = JSON.stringify({
+          sym: 'PEPE', period: '5m', viewStart: 100, viewCount: 60, linesStore: {}, viewStore: {}
+        });
+        // 通过源码静态检查确认钩子接入（运行时 loadSession 只在启动调用一次）
+        check('§64 会话恢复放行 PEPE 异步分片', /pepeSessionForce\) && s\.sym === 'PEPE'/.test(s64));
+
+        // 64.7 数据口径：构建脚本必须存 volCcy（index 6），ctVal 与 OKX 实测一致
+        const buildSrc = fs.readFileSync(path.join(__dirname, '..', 'build_pepe_shards.cjs'), 'utf8');
+        check('§64 构建脚本 ctVal = 10000000（OKX 实测）', /const CT_VAL = 10000000/.test(buildSrc));
+        check('§64 构建脚本取 volCcy（第 7 列 c[6]）', /v = \+c\[6\]/.test(buildSrc));
+        check('§64 构建脚本禁止 vol（第 6 列 c[5]）当量能', !/v = \+c\[5\]/.test(buildSrc));
+        check('§64 1d 由 4h 聚合（不抓 OKX 原生 1D）', /resample\(k4h, 1440\)/.test(buildSrc));
+        check('§64 构建脚本 PERIODS 含 5m', /PERIODS = \['5m', '15m', '1h', '4h', '1d'\]/.test(buildSrc));
+        check('§64 构建脚本按 UTC 年切分', /utcYear\(b\[0\]\)/.test(buildSrc));
+
+        // 复位，避免污染后续断言
+        API.pepeSetLoader(null);
+        API.pepeSetEnabled(undefined);
+        API.pepeReset();
+        API.forcePepeSession(false);
+        delete sandbox.window.PEPEFUT_MANIFEST;
+        delete sandbox.window.PEPEFUT_SHARDS;
+
+        // 64.8 RENDER=1：用磁盘上真实 PEPE 分片导一张 5m 真画布 PNG（肉眼复核 K线/成交量/时间轴）
+        if (process.env.RENDER) {
+          const pdir = path.join(__dirname, '..', 'share', 'pepe');
+          const pmfPath = path.join(pdir, 'manifest.js');
+          if (!fs.existsSync(pmfPath)) throw new Error('RENDER 需要真实 PEPE 分片，但 manifest.js 不存在');
+          const evalInSandbox = f => new Function('window', fs.readFileSync(f, 'utf8'))(sandbox.window);
+          evalInSandbox(pmfPath);
+          const realMf = sandbox.window.PEPEFUT_MANIFEST;
+          const lastYear = realMf.years[realMf.years.length - 1];
+          evalInSandbox(path.join(pdir, lastYear + '.js'));
+          API.pepeSetEnabled(true);
+          API.pepeReset();
+          API.pepeRegisterExisting();
+          API.pepeMaterialize();
+          await API.setView('PEPE', '5m');
+          // 前面的用例可能把视图停在很早的日期；setView 按「右端日期对齐」会落到留白区。
+          // PNG 要复核最新 5m 的 K线/成交量/时间轴，显式把视图钉到末根。
+          const len5 = API.getSymbols().PEPE.data['5m'].length;
+          API.setViewRange(Math.max(0, len5 - 260), 260);
+          API.draw();
+          fs.writeFileSync('/tmp/shot_pepe_5m.png', canvasMock.toBuffer('image/png'));
+          check('§64 RENDER 导出 PEPE 5m PNG', fs.statSync('/tmp/shot_pepe_5m.png').size > 10000,
+            fs.statSync('/tmp/shot_pepe_5m.png').size + ' B');
+          console.log('§64 wrote /tmp/shot_pepe_5m.png（真实 PEPE 5m K线/成交量/时间轴）');
+          API.pepeSetEnabled(undefined);
+          API.pepeReset();
+          delete sandbox.window.PEPEFUT_MANIFEST;
+          delete sandbox.window.PEPEFUT_SHARDS;
+        }
+      } catch (e) {
+        check('§64 PEPE 异步用例执行无异常', false, e && e.message ? e.message : String(e));
+      }
+    })();
   }
 
   // ============ 汇总 ============
